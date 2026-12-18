@@ -375,6 +375,12 @@ class Vault:
         payload = _open(passphrase, envelope)
         self._payload = _normalize_payload(payload)
         self._passphrase = passphrase
+        # Existing vaults copied from an older install may still be group/world
+        # readable; tighten the file as soon as it is successfully opened.
+        try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
 
     def lock(self) -> None:
         self._passphrase = None
@@ -391,8 +397,8 @@ class Vault:
     def _commit(self, change: Callable[[dict[str, Any]], None]) -> None:
         payload = self._require_unlocked()
         snapshot = copy.deepcopy(payload)
-        change(payload)
         try:
+            change(payload)
             self.save()
         except Exception:
             self._payload = snapshot

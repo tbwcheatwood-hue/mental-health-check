@@ -93,10 +93,23 @@ def _md_cell(value: Any) -> str:
     return _md_text(value, single_line=True)
 
 
+def _mapping_or_empty(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _normalize_format(fmt: Any) -> str:
+    if not isinstance(fmt, str) or not fmt.strip():
+        raise ReportError(f"Unsupported report format: {fmt!r}")
+    normalized = fmt.strip().lower().lstrip(".")
+    if normalized not in ("md", "markdown", "json", "pdf"):
+        raise ReportError(f"Unsupported report format: {fmt!r}")
+    return normalized
+
+
 def build_report_data(context: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Normalize the report content collected from the current app session."""
 
-    source = dict(context or {})
+    source = dict(context) if isinstance(context, Mapping) else {}
     generated_at = _clean_text(source.get("generated_at") or _now(), max_length=200)
     screeners = [
         _json_safe(dict(item))
@@ -151,8 +164,8 @@ def build_report_data(context: Mapping[str, Any] | None = None) -> dict[str, Any
             ),
         },
         "screeners": screeners,
-        "cross_cutting": _json_safe(dict(source.get("cross_cutting") or {})) or None,
-        "whodas": _json_safe(dict(source.get("whodas") or {})) or None,
+        "cross_cutting": _json_safe(_mapping_or_empty(source.get("cross_cutting"))) or None,
+        "whodas": _json_safe(_mapping_or_empty(source.get("whodas"))) or None,
         "stressors": stressor_tags,
         "cultural_context": cultural,
         "notes": _clean_text(source.get("notes") or ""),
@@ -161,7 +174,7 @@ def build_report_data(context: Mapping[str, Any] | None = None) -> dict[str, Any
         ),
         "dsm_entries": dsm_entries,
         "differential_questions": differential_questions,
-        "safety_plan": _json_safe(dict(source.get("safety_plan") or {})) or None,
+        "safety_plan": _json_safe(_mapping_or_empty(source.get("safety_plan"))) or None,
         "crisis_flags": crisis_flags,
     }
 
@@ -175,13 +188,13 @@ def markdown_from_data(data: Mapping[str, Any]) -> str:
     lines: list[str] = [
         "# Clinician Prep Summary",
         "",
-        f"Generated: {_md_text(meta['generated_at'], single_line=True)}  ",
-        f"Privacy mode: {_md_text(meta['privacy_mode'], single_line=True)}  ",
+        f"Generated: {_md_text(meta.get('generated_at', ''), single_line=True)}  ",
+        f"Privacy mode: {_md_text(meta.get('privacy_mode', ''), single_line=True)}  ",
         f"Local only: {_fmt_bool(meta['local_only'])}",
         "",
-        f"> {_md_text(FOOTER_SCOPE)}",
+        f"> {_md_text(meta.get('scope') or FOOTER_SCOPE)}",
         "",
-        f"> {_md_text(meta['notice'])}",
+        f"> {_md_text(meta.get('notice', ''))}",
         "",
         "## Completed Screening Screens",
         "",
@@ -369,9 +382,9 @@ def markdown_from_data(data: Mapping[str, Any]) -> str:
         [
             "## Metadata",
             "",
-            f"- Report version: {_md_text(data['report_version'], single_line=True)}",
-            f"- {meta['local_generation']}",
-            f"- {meta['scope']}",
+            f"- Report version: {_md_text(data.get('report_version', ''), single_line=True)}",
+            f"- {_md_text(meta.get('local_generation', FOOTER_LOCAL), single_line=True)}",
+            f"- {_md_text(meta.get('scope', FOOTER_SCOPE), single_line=True)}",
             "- ICD-10-CM codes are shown for reference and recording format; they are not a diagnosis issued by this app.",
             "",
         ]
@@ -524,13 +537,15 @@ def pdf_from_text(text: str, footer: str = "") -> bytes:
 def render_report(data: Mapping[str, Any], fmt: str) -> str | bytes:
     """Render report data in memory for preview or export."""
 
-    normalized = fmt.lower().lstrip(".")
+    normalized = _normalize_format(fmt)
     if normalized in ("md", "markdown"):
         return markdown_from_data(data)
     if normalized == "json":
         return json_from_data(data)
     if normalized == "pdf":
-        footer = str(data["metadata"]["footer"])
+        metadata = data.get("metadata") if isinstance(data, Mapping) else None
+        footer_value = metadata.get("footer") if isinstance(metadata, Mapping) else None
+        footer = str(footer_value if footer_value is not None else f"{FOOTER_SCOPE} {FOOTER_LOCAL}")
         text = markdown_from_data(data)
         # Keep the PDF readable while avoiding markup noise.
         plain = text.replace("# ", "").replace("## ", "").replace("### ", "")
@@ -594,7 +609,7 @@ def write_report(path: str | Path, fmt: str, data: Mapping[str, Any]) -> Path:
     if not raw_path or "\x00" in raw_path:
         raise ReportError("Choose a local file path for the report.")
     target = Path(raw_path).expanduser()
-    normalized = fmt.lower().lstrip(".")
+    normalized = _normalize_format(fmt)
     if normalized in ("md", "markdown"):
         suffix = ".md"
     elif normalized == "json":
