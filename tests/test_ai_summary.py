@@ -726,6 +726,19 @@ class VerifierRegressionTests(unittest.TestCase):
             any("definitive diagnostic phrasing" in warning.lower() for warning in allowed_result["warnings"])
         )
 
+    def test_meets_threshold_for_disorder_is_flagged(self) -> None:
+        payload = valid_ai_payload()
+        payload["executive_brief"] = (
+            "Patient meets threshold for Major Depressive Disorder with moderate "
+            "severity. Safety risk is noted for clinician review."
+        )
+        result = ai_summary.verify_ai_summary(self.snapshot, payload)
+        self.assertFalse(result["verified"])
+        self.assertTrue(
+            any("definitive diagnostic phrasing" in warning.lower() for warning in result["warnings"]),
+            result["warnings"],
+        )
+
     def test_score_out_of_denominator_is_checked(self) -> None:
         payload = valid_ai_payload()
         payload["executive_brief"] = (

@@ -1402,7 +1402,7 @@ DIAGNOSTIC_PHRASE_PATTERNS = (
     r"\bconfirm(?:s|ed)?\s+(?:the\s+)?diagnosis\b",
     r"\bdefinitive\s+diagnosis\b",
     r"\bdiagnosis\s+of\b",
-    r"\bmeets\s+(?:full\s+)?criteria\s+for\b",
+    r"\bmeets\s+(?:the\s+)?(?:(?:full|diagnostic)\s+)?(?:criteria|threshold)\s+for\b",
     r"\bfulfills\s+(?:full\s+)?criteria\s+for\b",
 )
 def _is_negated(text: str, match_start: int) -> bool:
