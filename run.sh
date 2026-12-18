@@ -28,21 +28,28 @@ case "${1:-}" in
         ;;
 esac
 
-if ! command -v -- "$PYTHON" >/dev/null 2>&1; then
+if ! PYTHON_BIN=$(command -v -- "$PYTHON" 2>/dev/null); then
     printf 'Mental Health Check: python3 was not found. Install Python 3.10 or newer.\n' >&2
     exit 1
 fi
+case "$PYTHON_BIN" in
+    /*)
+        ;;
+    *)
+        PYTHON_BIN="$(pwd -P)/$PYTHON_BIN"
+        ;;
+esac
 
-if ! "$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
-    version=$("$PYTHON" -c 'import platform; print(platform.python_version())' 2>/dev/null || printf 'unknown')
+if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+    version=$("$PYTHON_BIN" -c 'import platform; print(platform.python_version())' 2>/dev/null || printf 'unknown')
     printf 'Mental Health Check: Python 3.10 or newer is required (found %s).\n' "$version" >&2
     exit 1
 fi
 
-if ! "$PYTHON" -c 'import tkinter' >/dev/null 2>&1; then
+if ! "$PYTHON_BIN" -c 'import tkinter' >/dev/null 2>&1; then
     printf 'Mental Health Check: tkinter is not available. Install the Tk package for Python.\n' >&2
     exit 1
 fi
 
 cd -- "$SCRIPT_DIR"
-exec "$PYTHON" -m mental_health_check "$@"
+exec "$PYTHON_BIN" -m mental_health_check "$@"

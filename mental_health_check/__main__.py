@@ -53,17 +53,23 @@ def check_environment() -> int:
         print("Result: not ready. Start from a graphical desktop session.")
         return 1
 
+    window = None
     try:
         window = tk.Tk()
         window.withdraw()
         window.update_idletasks()
-        window.destroy()
     except tk.TclError as exc:
         message = str(exc).strip()
         first_line = message.splitlines()[0] if message else "Tk could not open the display"
         print(f"Display: not available ({first_line})")
         print("Result: not ready. Start from a graphical desktop session.")
         return 1
+    finally:
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
 
     print(f"Display: OK ({display})")
     print("Result: ready")
@@ -103,14 +109,21 @@ def launch() -> int:
         _print_display_error()
         return 1
 
+    exit_code = 0
     try:
         app.root.mainloop()
     except KeyboardInterrupt:
-        return 130
+        exit_code = 130
+    except tk.TclError:
+        _print_display_error()
+        exit_code = 1
     finally:
-        if not getattr(app, "closed", False):
-            app.close()
-    return 0
+        try:
+            if not getattr(app, "closed", False):
+                app.close()
+        except tk.TclError:
+            pass
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:
