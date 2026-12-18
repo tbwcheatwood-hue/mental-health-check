@@ -13,7 +13,18 @@ if [ -z "${HOME:-}" ]; then
 fi
 PREFIX=${PREFIX:-"$HOME/.local"}
 case "$PREFIX" in
-    "" | "/")
+    "")
+        printf '%s: invalid PREFIX: %s\n' "$APP_NAME" "$PREFIX" >&2
+        exit 1
+        ;;
+    /*)
+        ;;
+    *)
+        PREFIX="$(pwd -P)/$PREFIX"
+        ;;
+esac
+case "$PREFIX" in
+    "/" | "//")
         printf '%s: invalid PREFIX: %s\n' "$APP_NAME" "$PREFIX" >&2
         exit 1
         ;;
@@ -38,6 +49,7 @@ for required in \
     "$SCRIPT_DIR/README.md" \
     "$SCRIPT_DIR/mental_health_check/__main__.py" \
     "$SCRIPT_DIR/mental_health_check/ui/__init__.py" \
+    "$SCRIPT_DIR/mental_health_check/ui/app.py" \
     "$SCRIPT_DIR/mental_health_check/scales/catalog.py" \
     "$SCRIPT_DIR/mental_health_check/data/dsm_schemas.json" \
     "$SCRIPT_DIR/mental_health_check/data/cross_cutting.json" \
@@ -89,13 +101,13 @@ Type=Application
 Version=1.0
 Name=$APP_NAME
 GenericName=Private Mental Health Screening
-Comment=Private, offline mental health screening for adults
+Comment=Private, offline screening, DSM-5-TR reference and clinician prep for adults
 Exec="$BIN_EXEC"
 Path=$DATA_DESKTOP
 Icon=$ICON_DESKTOP
 Terminal=false
 Categories=Science;MedicalSoftware;
-Keywords=mental health;depression;anxiety;screening;PHQ-2;GAD-2;offline;privacy;
+Keywords=mental health;depression;anxiety;screening;PHQ-2;GAD-2;PHQ-9;GAD-7;DSM-5;offline;privacy;
 StartupNotify=true
 EOF
 chmod 644 -- "$MENU_ENTRY"

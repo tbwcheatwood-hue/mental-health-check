@@ -75,10 +75,11 @@ healthcare professional.
   0–100% DES-II control, brief-to-full escalation with editable prefilled
   answers, subscale/domain results, and crisis triggers for every acute safety
   item.
-- **Modular Tk interface.** Sidebar navigation, themes (light, dark, high
-  contrast), font scaling, Focus Mode with number-key selection and
-  Enter/Backspace/Esc keys, a Ctrl+K command palette, and Ctrl+Shift+W panic
-  wipe.
+- **Modular Tk interface.** Sidebar navigation, three themes (Obsidian Calm
+dark, Warm Paper light, and bold High-Contrast), Compact/Default/Large density
+scaling, text-size scaling, reduced-motion support, Focus Mode with number-key
+selection and Enter/Backspace/Esc keys, a Ctrl+K command palette, and
+Ctrl+Shift+W panic wipe.
 - **No dependencies beyond Python and Tk.** No pip packages, accounts,
   telemetry, model calls, or network connection are needed.
 
@@ -422,7 +423,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 The UI tests drive real Tk widgets. On this host the full suite takes about
-20 seconds when `XMODIFIERS` is unset (`env -u XMODIFIERS`), which avoids an
+30 seconds when `XMODIFIERS` is unset (`env -u XMODIFIERS`), which avoids an
 ibus/XIM display stall on some desktops. Desktop tests skip with a clear reason
 when Tk cannot connect to a display.
 
@@ -482,9 +483,9 @@ mental-health-check/
     └── PRIVACY_REVIEW.md     Privacy and safety review and limits
 ```
 
-The top-level `screening.py` and `instruments.py` keep the original scoring
-API and re-export the new adaptive helpers. The Tk package contains no scoring
-logic; it calls the backend modules.
+The `mental_health_check/screening.py` and `mental_health_check/instruments.py`
+legacy facades keep the original scoring API and re-export the new adaptive
+helpers. The Tk package contains no scoring logic; it calls the backend modules.
 
 ## Reusing the scoring core
 

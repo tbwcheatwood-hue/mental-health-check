@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import socket
 import tempfile
 import tkinter as tk
@@ -236,6 +237,133 @@ class CrossModuleWorkflowTests(unittest.TestCase):
         self._clear_crisis_and_home()
         self.assertEqual(app.screen, "home")
 
+    def test_dsm_level1_routing_themes_export_panic_key_and_crisis_recovery(self) -> None:
+        app = self.app
+        root = self.root
+        before_files = _project_files()
+        with mock.patch.object(
+            socket.socket, "connect", side_effect=AssertionError("network call")
+        ), mock.patch.object(
+            socket.socket, "connect_ex", side_effect=AssertionError("network call")
+        ), mock.patch.object(
+            socket, "create_connection", side_effect=AssertionError("network call")
+        ), mock.patch.object(
+            socket, "getaddrinfo", side_effect=AssertionError("DNS lookup")
+        ), mock.patch.object(
+            urllib.request, "urlopen", side_effect=AssertionError("network call")
+        ):
+            # DSM-5 Level 1 routes an elevated depression domain to PHQ-9.
+            app.start_screen("dsm_level1")
+            root.update()
+            level1 = get_instrument("dsm_level1")
+            answers = {
+                question.number: level1.question_options(question)[0].value
+                for question in level1.questions
+            }
+            for number in (1, 2):
+                options = level1.question_options(level1.question_by_number(number))
+                answers[number] = max(option.value for option in options)
+            for number, value in answers.items():
+                app.select_answer(number, value)
+            root.update()
+            app.show_result()
+            root.update()
+            result = app.session.result
+            self.assertIsNotNone(result)
+            self.assertTrue(result.positive)
+            link = next(link for link in result.escalations if link.target_id == "phq9")
+            app.start_escalation(link, result)
+            root.update()
+            self.assertEqual(app.session.current_instrument_id, "phq9")
+
+            # Complete, edit an answer, trigger the acute safety item, and
+            # verify the crisis banner is non-bypassable until acknowledged.
+            for number in range(1, 11):
+                app.select_answer(number, 0)
+            app.select_answer(1, 2)
+            app.select_answer(2, 2)
+            app.select_answer(9, 2)
+            app.select_answer(1, 1)
+            root.update()
+            app.show_result()
+            root.update()
+            result = app.session.result
+            self.assertEqual(result.instrument.id, "phq9")
+            self.assertEqual(result.score, 5)
+            self.assertTrue(result.crisis_triggered)
+            self.assertTrue(app.crisis_reasons)
+            self.assertIsNotNone(app.crisis_banner_frame)
+            app.acknowledge_crisis()
+            root.update()
+
+            # A PHQ-2 result becomes a verified screener hint in the DSM
+            # workbench; applying it stays explicit and editable.
+            app.start_screen("phq2")
+            root.update()
+            app.select_answer(1, 2)
+            app.select_answer(2, 1)
+            app.show_result()
+            root.update()
+            app.open_disorder("mdd")
+            root.update()
+            self.assertEqual(app.screen, "workbench")
+            self.assertIn("A", app.dsm_hints.get("mdd", {}))
+            app.apply_dsm_hints()
+            root.update()
+            applied = set(app.dsm_work["mdd"]["answers"].get("A", []))
+            self.assertEqual(applied, {"depressed_mood", "anhedonia"})
+            app.add_dsm_to_summary()
+            root.update()
+            self.assertTrue(app.all_dsm_entries())
+
+            # Cycle every theme and density while staying on the workbench.
+            for theme_name in ("light", "high_contrast", "dark"):
+                app.apply_theme(theme_name)
+                root.update()
+                self.assertEqual(app.palette.name, theme_name)
+                self.assertEqual(app.screen, "workbench")
+                self.assertTrue(app.shell.winfo_exists())
+            for density in ("compact", "default"):
+                app.apply_density(density)
+                root.update()
+                self.assertEqual(app.density_name, density)
+                self.assertEqual(app.screen, "workbench")
+
+            # Export Markdown and JSON with explicit footers.
+            markdown_path = self.tmp / "chaos.md"
+            json_path = self.tmp / "chaos.json"
+            app.export_report_to("md", markdown_path)
+            app.export_report_to("json", json_path)
+            self.assertTrue(markdown_path.is_file())
+            self.assertTrue(json_path.is_file())
+            markdown = markdown_path.read_text(encoding="utf-8")
+            self.assertIn("not a diagnosis", markdown.lower())
+            self.assertIn("PHQ-9", markdown)
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertTrue(payload["screeners"])
+            self.assertTrue(payload["dsm_entries"])
+            self.assertIn("not a diagnosis", json.dumps(payload).lower())
+            self.assertEqual(
+                sorted(path.name for path in self.tmp.iterdir()),
+                ["chaos.json", "chaos.md"],
+            )
+            self.assertFalse((self.tmp / "vault.json").exists())
+
+            # Ctrl+Shift+W is bound and wipes everything in memory.
+            self.assertTrue(root.bind("<Control-Shift-W>"))
+            app.session_notes = "chaos note"
+            self.assertEqual(app._on_panic_key(), "break")
+            root.update()
+            self.assertEqual(app.screen, "home")
+            self.assertEqual(app.session.answers, {})
+            self.assertIsNone(app.session.result)
+            self.assertEqual(app.dsm_work, {})
+            self.assertEqual(app.all_dsm_entries(), [])
+            self.assertEqual(app.session_notes, "")
+            self.assertEqual(app.crisis_reasons, ())
+            self.assertNotIn("acknowledge_crisis", app.extra_buttons)
+        self.assertEqual(before_files, _project_files())
+
     def test_every_crisis_instrument_raises_banner_and_recovers(self) -> None:
         app = self.app
         crisis_instruments = [i for i in list_instruments() if i.crisis_items]
@@ -263,6 +391,42 @@ class CrossModuleWorkflowTests(unittest.TestCase):
                 self.assertIsNotNone(app.crisis_banner_frame)
                 self.assertTrue(app.crisis_banner_frame.winfo_exists())
                 self._clear_crisis_and_home()
+
+
+class DocumentationParityTests(unittest.TestCase):
+    def test_readme_catalog_matches_registered_instruments(self) -> None:
+        instruments = list_instruments()
+        by_name = {instrument.short_name: instrument for instrument in instruments}
+        valid_categories = {instrument.category for instrument in instruments}
+        readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+        rows: list[tuple[str, str, str]] = []
+        for line in readme.splitlines():
+            if not line.startswith("| ") or line.count("|") != 3:
+                continue
+            category, items = [cell.strip() for cell in line.strip("|").split("|")]
+            if category not in valid_categories:
+                continue
+            matches = list(re.finditer(r"([^;()]+?) \(([^()]*)\)", items))
+            if not matches:
+                continue
+            for match in matches:
+                rows.append((category, match.group(1).strip(), match.group(2)))
+        self.assertEqual(len(rows), len(instruments))
+        seen: set[str] = set()
+        for category, name, meta in rows:
+            with self.subTest(instrument=name):
+                instrument = by_name.get(name)
+                self.assertIsNotNone(instrument, f"README names unknown instrument {name}")
+                assert instrument is not None
+                self.assertNotIn(name, seen, "README lists an instrument twice")
+                seen.add(name)
+                self.assertEqual(instrument.category, category)
+                self.assertIn(f"{instrument.item_count} items", meta)
+                self.assertIn(f"~{instrument.estimated_minutes:g} min", meta)
+                self.assertIn(instrument.brief_or_full, meta)
+                threshold = f"{instrument.threshold:g}"
+                self.assertIn(f"threshold {threshold}", meta)
+        self.assertEqual(seen, set(by_name))
 
 
 class FuzzAndRecoveryTests(unittest.TestCase):

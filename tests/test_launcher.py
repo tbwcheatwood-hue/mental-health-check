@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -297,6 +298,47 @@ class LauncherTests(unittest.TestCase):
             else:
                 self.assertIn("Display: not available", check.stdout)
             self.assertTrue((prefix / "share" / "applications" / "mental-health-check.desktop").is_file())
+
+    def test_relative_python_override_still_works_from_another_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mhc-relative-python-") as raw:
+            temp_dir = Path(raw)
+            env = self.make_clean_env(temp_dir)
+            relative_python = temp_dir / "work" / "rel-python"
+            relative_python.write_text(
+                "#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' "$@"\n',
+                encoding="utf-8",
+            )
+            relative_python.chmod(0o755)
+            env["PYTHON"] = "./rel-python"
+            result = self.run_launcher(["--check"], temp_dir / "work", env)
+            combined = result.stdout + result.stderr
+            self.assertNotIn("python3 was not found", combined)
+            self.assertIn("Python: OK", result.stdout)
+            self.assertNotIn("Traceback", combined)
+
+    def test_installer_resolves_relative_prefix_to_an_absolute_desktop_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mhc-relative-prefix-") as raw:
+            temp_dir = Path(raw)
+            env = self.make_clean_env(temp_dir)
+            env["PREFIX"] = "relative prefix"
+            work = temp_dir / "work"
+            install = subprocess.run(
+                [str(INSTALL_SH)],
+                cwd=str(work),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+            prefix = work / "relative prefix"
+            self.assertTrue((prefix / "bin" / "mental-health-check").is_file())
+            desktop = (prefix / "share" / "applications" / "mental-health-check.desktop").read_text(encoding="utf-8")
+            path_line = next(line for line in desktop.splitlines() if line.startswith("Path="))
+            expected_dir = prefix.resolve() / "share" / "mental-health-check"
+            self.assertEqual(path_line, f"Path={expected_dir}")
+            self.assertNotIn("Path=relative", desktop)
 
     def test_installer_copies_modular_app_without_forbidden_files(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mhc-install-") as raw:
