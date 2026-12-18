@@ -903,5 +903,109 @@ class VisualOverhaulFlowTests(unittest.TestCase):
 
 
 
+
+class LocalAISettingsFlowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk cannot connect to a display: {exc}")
+        self.root.withdraw()
+        self.app: App = create_app(self.root)
+        self.root.update()
+
+    def tearDown(self) -> None:
+        if getattr(self, "app", None) is not None and not self.app.closed:
+            self.app.close()
+
+    def labels(self) -> str:
+        found: list[str] = []
+
+        def walk(widget: tk.Misc) -> None:
+            for child in widget.winfo_children():
+                if isinstance(child, (tk.Label, tk.Button, tk.Checkbutton, tk.Radiobutton)):
+                    try:
+                        found.append(str(child.cget("text")))
+                        if isinstance(child, tk.Label):
+                            variable = str(child.cget("textvariable"))
+                            if variable:
+                                found.append(str(child.getvar(variable)))
+                    except tk.TclError:
+                        pass
+                walk(child)
+
+        walk(self.app.shell)
+        return "\n".join(found)
+
+    def test_local_ai_settings_default_off_and_live_validation(self) -> None:
+        app = self.app
+        self.assertFalse(app.ai_settings["enabled"])
+        app.navigate("settings")
+        self.root.update()
+        joined = self.labels()
+        for phrase in (
+            "Local AI Clinician Summary",
+            "Local-Only \u2022 Zero Cloud",
+            "Enable Local AI Synthesis",
+            "Allow private LAN / Tailscale IPs",
+            "Detect Models",
+            "Test Connection",
+        ):
+            self.assertIn(phrase, joined)
+        self.assertIn("LOCAL AI OFF", app.ai_endpoint_status_text.get())
+
+        # Public endpoints are blocked live, even after enabling Local AI.
+        app.ai_enabled_var.set(True)
+        app.set_ai_enabled(True)
+        self.root.update()
+        app.set_ai_base_url("http://8.8.8.8:1234/v1")
+        self.assertIn("BLOCKED", app.ai_endpoint_status_text.get())
+        app.ai_base_url_var.set("http://localhost:1234/v1")
+        app.on_ai_base_url_changed()
+        self.assertIn("Local endpoint allowed", app.ai_endpoint_status_text.get())
+
+        # Private LAN is rejected until the explicit toggle is on.
+        app.set_ai_base_url("http://192.168.1.25:1234/v1")
+        self.assertIn("BLOCKED", app.ai_endpoint_status_text.get())
+        app.set_ai_allow_private_lan(True)
+        self.root.update()
+        self.assertTrue(app.ai_settings["allow_private_lan"])
+        self.assertIn("Local endpoint allowed", app.ai_endpoint_status_text.get())
+        app.set_ai_allow_private_lan(False)
+        self.assertIn("BLOCKED", app.ai_endpoint_status_text.get())
+
+        # Backend preset updates default base URL and clears stale models.
+        app.set_ai_model("old-model")
+        app.buttons["ai_backend_ollama"].invoke()
+        self.root.update()
+        self.assertEqual(app.ai_settings["backend"], "ollama")
+        self.assertEqual(app.ai_settings["base_url"], "http://localhost:11434")
+        self.assertEqual(app.ai_model_var.get(), "")
+        app.buttons["ai_backend_lm_studio"].invoke()
+        self.root.update()
+        self.assertEqual(app.ai_settings["backend"], "lm_studio")
+        self.assertEqual(app.ai_settings["base_url"], "http://localhost:1234/v1")
+
+        # Temperature and timeout controls stay in the documented bounds.
+        app.buttons["ai_temp_2"].invoke()
+        self.root.update()
+        self.assertEqual(app.ai_settings["temperature"], 0.2)
+        app.set_ai_timeout("999")
+        self.assertEqual(app.ai_settings["timeout"], 180)
+        app.set_ai_timeout("1")
+        self.assertEqual(app.ai_settings["timeout"], 30)
+        app.ai_model_var.set("local-model")
+        app.set_ai_model("local-model")
+        self.assertEqual(app.ai_settings["model"], "local-model")
+
+        # Disabling clears cached drafts and returns to deterministic mode.
+        app.ai_draft = {"badge": "LOCAL AI DRAFT"}
+        app.set_ai_enabled(False)
+        self.root.update()
+        self.assertFalse(app.ai_settings["enabled"])
+        self.assertIsNone(app.ai_draft)
+        self.assertEqual(app.export_mode, "deterministic")
+
+
 if __name__ == "__main__":
     unittest.main()

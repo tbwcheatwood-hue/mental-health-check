@@ -211,6 +211,18 @@ def package_text() -> str:
     )
 
 
+def non_ai_package_text() -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in package_python_files()
+        if path.name != "ai_summary.py"
+    )
+
+
+def ai_summary_source() -> str:
+    return (PACKAGE_DIR / "ai_summary.py").read_text(encoding="utf-8")
+
+
 def descendants(widget: tk.Misc) -> list[tk.Misc]:
     found: list[tk.Misc] = []
     for child in widget.winfo_children():
@@ -243,6 +255,16 @@ class StaticPackageSafetyTests(unittest.TestCase):
                     # status and uses os.environ for DISPLAY detection only.
                     forbidden = roots & (FORBIDDEN_IMPORT_ROOTS - {"os"})
                     allowed = roots <= (ALLOWED_IMPORT_ROOTS | {"os", "platform", "sys"})
+                elif filename == "ai_summary.py":
+                    # Opt-in local-only AI module: network primitives are
+                    # reviewed by the dedicated Local AI tests; file/logging/
+                    # process imports remain forbidden.
+                    ai_roots = {
+                        "datetime", "http", "ipaddress", "json", "math", "re", "socket",
+                        "threading", "urllib",
+                    }
+                    forbidden = roots & (FORBIDDEN_IMPORT_ROOTS - ai_roots)
+                    allowed = roots <= (ALLOWED_IMPORT_ROOTS | ai_roots)
                 else:
                     forbidden = roots & FORBIDDEN_IMPORT_ROOTS
                     allowed = roots <= ALLOWED_IMPORT_ROOTS
@@ -261,6 +283,9 @@ class StaticPackageSafetyTests(unittest.TestCase):
         )
         for path in files:
             rel = path.relative_to(PACKAGE_DIR).as_posix()
+            if rel == "ai_summary.py":
+                # Covered by the dedicated Local AI static check below.
+                continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             roots: set[str] = set()
             for node in ast.walk(tree):
@@ -279,6 +304,9 @@ class StaticPackageSafetyTests(unittest.TestCase):
     def test_package_has_no_file_write_network_logging_or_process_calls(self) -> None:
         findings: list[str] = []
         for path in package_python_files():
+            if path.name == "ai_summary.py":
+                # Covered by the dedicated Local AI static check below.
+                continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if not isinstance(node, ast.Call):
@@ -294,11 +322,65 @@ class StaticPackageSafetyTests(unittest.TestCase):
                     findings.append(f"{path.name}:{node.lineno}: .{func.attr}()")
         self.assertEqual(findings, [], "unexpected I/O, logging, network, or process call")
 
+    def test_ai_summary_has_no_file_write_logging_or_process_calls(self) -> None:
+        source = ai_summary_source()
+        tree = ast.parse(source, filename="ai_summary.py")
+        forbidden_imports = {
+            "asyncio", "ctypes", "ftplib", "imaplib", "logging",
+            "multiprocessing", "os", "pathlib", "pickle", "plistlib", "poplib",
+            "requests", "shelve", "shutil", "sqlite3", "ssl", "subprocess",
+            "tempfile", "webbrowser", "xmlrpc",
+        }
+        observed_imports: set[str] = set()
+        findings: list[str] = []
+        forbidden_names = {"__import__", "breakpoint", "compile", "eval", "exec", "input", "open", "print"}
+        forbidden_attrs = {
+            "FileHandler", "Popen", "addHandler", "basicConfig", "check_call",
+            "check_output", "dump", "getLogger", "makedirs",
+            "mkdir", "popen", "remove", "rename", "save", "socket",
+            "system", "touch", "unlink", "urlretrieve", "write", "write_bytes",
+            "write_text", "writelines",
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    observed_imports.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                observed_imports.add(node.module.split(".")[0])
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in forbidden_names:
+                    findings.append(f"ai_summary.py:{node.lineno}: {func.id}()")
+                elif isinstance(func, ast.Attribute) and func.attr in forbidden_attrs:
+                    findings.append(f"ai_summary.py:{node.lineno}: .{func.attr}()")
+        self.assertEqual(observed_imports & forbidden_imports, set())
+        self.assertEqual(findings, [], "AI module must not write files, log, or launch processes")
+        self.assertNotIn("socket.socket(", source)
+        # The only .open() call allowed is the reviewed local HTTP opener.
+        opener_opens = [
+            line.strip() for line in source.splitlines()
+            if ".open(" in line
+        ]
+        self.assertEqual(opener_opens, ["return _get_local_opener().open(request, timeout=timeout)"])
+
     def test_package_has_no_ai_telemetry_or_health_advice_literals(self) -> None:
-        text = package_text().lower()
+        text = non_ai_package_text().lower()
         for token in AI_TELEMETRY_TOKENS + HEALTH_ADVICE_TOKENS:
             with self.subTest(token=token):
                 self.assertNotIn(token, text)
+        ai_text = ai_summary_source().lower()
+        for token in AI_TELEMETRY_TOKENS:
+            if token in ("lm studio", "ollama", "openai"):
+                # Supported local backend names only; no cloud SDK or key asks.
+                continue
+            with self.subTest(ai_token=token):
+                self.assertNotIn(token, ai_text)
+        for token in HEALTH_ADVICE_TOKENS:
+            with self.subTest(ai_health_token=token):
+                self.assertNotIn(token, ai_text)
+        self.assertIn("do not state a final diagnosis", ai_text)
+        self.assertNotIn("api key", ai_text)
+        self.assertNotIn("api_key", ai_text)
         self.assertNotIn("tel:", text)
         self.assertNotIn("sms:", text)
         self.assertNotIn("mailto:", text)
@@ -317,8 +399,12 @@ class StaticPackageSafetyTests(unittest.TestCase):
                     percent_strings.append(f"{path.name}:{node.lineno}: {node.value!r}")
         self.assertEqual(percent_strings, [])
 
-        # Diagnosis words may appear only in explicit negations/disclaimers.
+        # Diagnosis words may appear only in explicit negations/disclaimers
+        # outside the opt-in AI module, whose verifier patterns are reviewed
+        # by tests/test_ai_summary.py.
         for path in package_python_files():
+            if path.name == "ai_summary.py":
+                continue
             for lineno, line in enumerate(
                 path.read_text(encoding="utf-8").splitlines(), start=1
             ):
@@ -346,11 +432,17 @@ class StaticPackageSafetyTests(unittest.TestCase):
                     "no PDF or uploaded DSM-5-TR file may be shipped",
                 )
 
-        package = package_text()
+        package = non_ai_package_text()
         self.assertNotIn("DSM", package)
         self.assertNotIn("APA", package)
         self.assertNotIn("American Psychiatric Association", package)
         self.assertNotIn("diagnostic criteria", package.lower())
+        ai_text = ai_summary_source()
+        # The opt-in Local AI module may reference the workbench label only;
+        # it never ships manual content or an endorsement claim.
+        self.assertNotIn("American Psychiatric Association", ai_text)
+        self.assertNotIn("APA", ai_text)
+        self.assertNotIn("diagnostic criteria", ai_text.lower())
 
         # Prose docs may mention DSM/APA only to say they are not used and do
         # not imply endorsement. Check every mention for nearby negation.
@@ -656,6 +748,42 @@ class RealDesktopPrivacyTests(unittest.TestCase):
                         self.assertNotIn(marker, content, f"answer/result data written to {path}")
 
     # ------------------------------------------------------------- clipboard
+    def test_local_ai_disabled_default_opens_no_network_sockets_or_name_queries(self) -> None:
+        real_getaddrinfo = socket.getaddrinfo
+        attempts: list[str] = []
+
+        def blocked_getaddrinfo(*_args: object, **_kwargs: object):
+            attempts.append("socket.getaddrinfo")
+            raise AssertionError("unexpected DNS lookup while Local AI is disabled")
+
+        def blocked(description: str):
+            def fail(*_args: object, **_kwargs: object):
+                attempts.append(description)
+                raise AssertionError(f"unexpected network call while Local AI is disabled: {description}")
+            return fail
+
+        app = self.app
+        self.assertFalse(app.ai_settings["enabled"])
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(socket, "socket", blocked("socket.socket")))
+            stack.enter_context(mock.patch.object(socket, "create_connection", blocked("socket.create_connection")))
+            stack.enter_context(mock.patch.object(socket, "getaddrinfo", blocked_getaddrinfo))
+            stack.enter_context(mock.patch.object(urllib.request, "urlopen", blocked("urllib.request.urlopen")))
+            app.navigate("settings")
+            self.root.update()
+            app.navigate("export")
+            self.root.update()
+            app.detect_ai_models_click()
+            app.test_ai_connection_click()
+            app.generate_ai_brief_click()
+            self.root.update()
+            self.assertEqual(attempts, [])
+            self.assertFalse(app.ai_settings["enabled"])
+            self.assertIsNone(app.ai_draft)
+        # Restore a real resolver before Tk tears down.
+        with mock.patch.object(socket, "getaddrinfo", real_getaddrinfo):
+            app.close()
+
     def test_copy_preview_requires_explicit_confirmation_and_copies_only_preview(self) -> None:
         self.open_result("phq2", 2, 1)
         result = self.app.session.result

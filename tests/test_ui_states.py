@@ -977,5 +977,299 @@ class VisualAndStateContractTests(unittest.TestCase):
 
 
 
+
+class LocalAIStateContractTests(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk cannot connect to a display: {exc}")
+        self.root.withdraw()
+        self.app: App = create_app(self.root)
+        self.root.update()
+
+    def tearDown(self) -> None:
+        if getattr(self, "app", None) is not None and not self.app.closed:
+            self.app.close()
+
+    def _pump(self, predicate, timeout: float = 5.0) -> bool:
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.root.update()
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return bool(predicate())
+
+    def _seed_and_configure(self) -> None:
+        import json
+        import socket
+        from unittest import mock
+
+        app = self.app
+        app._store_add_record(
+            {
+                "kind": "screener",
+                "instrument_id": "phq9",
+                "score": 18,
+                "max_score": 27,
+                "threshold": 10,
+                "at_or_above_threshold": True,
+                "answers": [0] * 10,
+                "item_endorsements": ["1. Little interest or pleasure — Nearly every day = 3"],
+                "calculation_lines": [],
+                "severity_label": "",
+                "subscales": [],
+                "domains": [],
+                "flags": [],
+                "crisis_triggers": [],
+                "timestamp": "2026-12-18T10:00:00+00:00",
+            }
+        )
+        with mock.patch.object(
+            socket,
+            "getaddrinfo",
+            return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 1234))],
+        ):
+            app.set_ai_enabled(True)
+            app.set_ai_base_url("http://localhost:1234/v1")
+        app.ai_model_var.set("local-test-model")
+        app.set_ai_model("local-test-model")
+        app.navigate("export")
+        self.root.update()
+
+    def _fake_result(self):
+        from mental_health_check import ai_summary
+
+        return {
+            "ok": True,
+            "verified": True,
+            "warnings": [],
+            "safety_alert": [],
+            "sections": {
+                "executive_brief": "Completed PHQ-9 score is 18/27 with no acute safety flag.",
+                "screening_synthesis": "PHQ-9 18/27 is elevated.",
+                "dsm_criteria_alignment": [],
+                "differential_and_ruleouts": ["Ask about sleep and medical causes."],
+                "functional_and_contextual_summary": "Daily function was reviewed.",
+                "clinician_discussion_questions": ["Q1", "Q2", "Q3", "Q4", "Q5"],
+                "data_gaps_and_limitations": ["No labs recorded."],
+                "cited_metrics": [{"label": "PHQ-9 score", "value": "18/27"}],
+            },
+            "appendix": {
+                "appendix_version": 1,
+                "safety_alert": [],
+                "screeners": [
+                    {"acronym": "PHQ-9", "score": 18, "max_score": 27, "threshold": 10, "above_threshold": True}
+                ],
+                "dsm_entries": [],
+                "footer": ai_summary.NON_DIAGNOSTIC_FOOTER,
+            },
+            "badge": ai_summary.DRAFT_BADGE_OK,
+            "headline": ai_summary.DRAFT_BADGE_OK,
+            "model": "local-test-model",
+            "backend": "lm_studio",
+            "generated_at": "2026-12-18T12:00:00+00:00",
+        }
+
+    def test_async_generation_cancel_error_fallback_inspector_and_panic_wipe(self) -> None:
+        import json
+        import tempfile
+        import threading
+        from pathlib import Path
+        from unittest import mock
+
+        from mental_health_check import ai_summary
+
+        app = self.app
+        app.navigate("export")
+        self.root.update()
+        # Disabled everywhere and no data: button disabled with hint.
+        self.assertEqual(str(app.buttons["generate_ai_brief"].cget("state")), "disabled")
+        self.assertIn("Local AI is off", app.ai_summary_hint_text.get())
+        app.generate_ai_brief_click()
+        self.assertIsNone(app.ai_draft)
+        self.assertIn("Local AI is off", app.ai_error_text.get())
+
+        self._seed_and_configure()
+        self.assertEqual(str(app.buttons["generate_ai_brief"].cget("state")), "normal")
+
+        # Success runs on a background worker while the UI reports progress.
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_success(snapshot, settings, cancel_event=None):
+            started.set()
+            release.wait(2)
+            return self._fake_result()
+
+        with mock.patch.object(ai_summary, "generate_ai_summary", side_effect=slow_success):
+            app.buttons["generate_ai_brief"].invoke()
+            self.assertTrue(started.wait(2), "worker did not start")
+            self.root.update()
+            self.assertTrue(app.ai_loading)
+            self.assertIsNotNone(app.ai_payload)
+            self.assertEqual(str(app.buttons["cancel_ai_generation"].cget("state")), "normal")
+            release.set()
+            self.assertTrue(self._pump(lambda: not app.ai_loading and app.ai_draft is not None))
+        self.assertEqual(app.export_mode, "ai")
+        self.assertTrue(app.ai_draft["verified"])
+        self.assertIn("LOCAL AI DRAFT", app.ai_status_text.get().upper() + " " + str(app.ai_draft["badge"]))
+        preview = app.export_preview.get("1.0", "end")
+        self.assertIn("## Local AI Clinician Draft", preview)
+        self.assertIn("## Deterministic Ground-Truth Appendix", preview)
+
+        # Payload inspector shows the exact snapshot JSON.
+        app.buttons["toggle_ai_payload"].invoke()
+        self.root.update()
+        self.assertTrue(app.ai_payload_visible)
+        self.assertIsNotNone(app.ai_payload_widget)
+        payload_text = app.ai_payload_widget.get("1.0", "end")
+        parsed = json.loads(payload_text)
+        self.assertEqual(parsed["screeners"][0]["acronym"], "PHQ-9")
+
+        # Export in AI mode includes the AI draft and deterministic appendix.
+        with tempfile.TemporaryDirectory(prefix="mhc-ui-ai-") as temp_dir:
+            base = Path(temp_dir)
+            md_path = app.export_report_to("md", base / "brief.md")
+            json_path = app.export_report_to("json", base / "brief.json")
+            pdf_path = app.export_report_to("pdf", base / "brief.pdf")
+            md_text = md_path.read_text(encoding="utf-8")
+            json_data = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertIn("## Local AI Clinician Draft", md_text)
+            self.assertIn("## Deterministic Ground-Truth Appendix", md_text)
+            self.assertIn("ai_summary", json_data)
+            self.assertTrue(pdf_path.read_bytes().startswith(b"%PDF-"))
+
+        # Cancellation stops the in-flight request and keeps the deterministic summary.
+        app.revert_to_deterministic_summary()
+        self.root.update()
+        self.assertIsNone(app.ai_draft)
+        self.assertEqual(app.export_mode, "deterministic")
+        cancel_started = threading.Event()
+        cancel_release = threading.Event()
+
+        def slow_cancel(snapshot, settings, cancel_event=None):
+            cancel_started.set()
+            cancel_release.wait(2)
+            if cancel_event is not None and cancel_event.is_set():
+                raise ai_summary.AICancelledError("Generation cancelled.")
+            return self._fake_result()
+
+        with mock.patch.object(ai_summary, "generate_ai_summary", side_effect=slow_cancel):
+            app.generate_ai_brief_click()
+            self.assertTrue(cancel_started.wait(2))
+            self.root.update()
+            self.assertTrue(app.ai_loading)
+            app.buttons["cancel_ai_generation"].invoke()
+            self.root.update()
+            self.assertFalse(app.ai_loading)
+            self.assertIsNone(app.ai_draft)
+            self.assertIn("cancelled", app.ai_status_text.get().lower())
+            cancel_release.set()
+            self.assertTrue(self._pump(lambda: app._bg_active == 0))
+        self.root.update()
+        self.assertIsNone(app.ai_draft)
+        self.assertIn("Clinician Prep Summary", app.export_preview.get("1.0", "end"))
+
+        # Server failure or malformed reply falls back calmly without losing work.
+        with mock.patch.object(
+            ai_summary,
+            "generate_ai_summary",
+            side_effect=ai_summary.AIConnectionError("server down"),
+        ):
+            app.generate_ai_brief_click()
+            self.assertTrue(
+                self._pump(lambda: not app.ai_loading and "deterministic summary" in app.ai_error_text.get().lower())
+            )
+        self.root.update()
+        self.assertIsNone(app.ai_draft)
+        self.assertIn("Clinician Prep Summary", app.export_preview.get("1.0", "end"))
+        self.assertIsNotNone(app.ai_error_banner)
+
+        # Generate once more, open the inspector, then Panic Clear wipes all drafts.
+        app.buttons["toggle_ai_payload"].invoke() if app.ai_payload is not None else None
+        with mock.patch.object(ai_summary, "generate_ai_summary", return_value=self._fake_result()):
+            app.generate_ai_brief_click()
+            self.assertTrue(self._pump(lambda: not app.ai_loading and app.ai_draft is not None))
+        self.root.update()
+        app.toggle_ai_payload_inspector()
+        self.root.update()
+        self.assertTrue(app.ai_payload_visible)
+        self.assertIsNotNone(app.ai_payload_widget)
+        app.panic_wipe()
+        self.root.update()
+        self.assertIsNone(app.ai_draft)
+        self.assertIsNone(app.ai_payload)
+        self.assertIsNone(app.ai_payload_widget)
+        self.assertFalse(app.ai_payload_visible)
+        self.assertFalse(app.ai_loading)
+        self.assertEqual(app.export_mode, "deterministic")
+        self.assertEqual(app.screen, "home")
+
+    def test_failed_or_cancelled_regeneration_clears_stale_draft(self) -> None:
+        import threading
+        from unittest import mock
+
+        from mental_health_check import ai_summary
+
+        app = self.app
+        self._seed_and_configure()
+        with mock.patch.object(ai_summary, "generate_ai_summary", return_value=self._fake_result()):
+            app.generate_ai_brief_click()
+            self.assertTrue(self._pump(lambda: not app.ai_loading and app.ai_draft is not None))
+        self.root.update()
+        self.assertEqual(app.export_mode, "ai")
+        stale = app.ai_draft
+
+        # A failed regeneration must clear the old draft and preview.
+        with mock.patch.object(
+            ai_summary, "generate_ai_summary", side_effect=ai_summary.AIConnectionError("down")
+        ):
+            app.generate_ai_brief_click()
+            self.assertTrue(
+                self._pump(lambda: not app.ai_loading and "deterministic summary" in app.ai_error_text.get().lower())
+            )
+        self.root.update()
+        self.assertIsNone(app.ai_draft)
+        self.assertIsNot(app.ai_draft, stale)
+        self.assertIsNone(app.ai_payload)
+        self.assertEqual(app.export_mode, "deterministic")
+        self.assertIn("Clinician Prep Summary", app.export_preview.get("1.0", "end"))
+
+        # A cancelled regeneration also drops the previous draft.
+        with mock.patch.object(ai_summary, "generate_ai_summary", return_value=self._fake_result()):
+            app.generate_ai_brief_click()
+            self.assertTrue(self._pump(lambda: not app.ai_loading and app.ai_draft is not None))
+        self.root.update()
+        self.assertEqual(app.export_mode, "ai")
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_cancel(snapshot, settings, cancel_event=None):
+            started.set()
+            release.wait(2)
+            if cancel_event is not None and cancel_event.is_set():
+                raise ai_summary.AICancelledError("Generation cancelled.")
+            return self._fake_result()
+
+        with mock.patch.object(ai_summary, "generate_ai_summary", side_effect=slow_cancel):
+            app.generate_ai_brief_click()
+            self.assertTrue(started.wait(2))
+            self.root.update()
+            self.assertIsNone(app.ai_draft)
+            self.assertEqual(app.export_mode, "deterministic")
+            app.cancel_ai_generation()
+            release.set()
+            self.assertTrue(self._pump(lambda: app._bg_active == 0))
+        self.root.update()
+        self.assertIsNone(app.ai_draft)
+        self.assertIsNone(app.ai_payload)
+        self.assertEqual(app.export_mode, "deterministic")
+        self.assertIn("Clinician Prep Summary", app.export_preview.get("1.0", "end"))
+
+
 if __name__ == "__main__":
     unittest.main()

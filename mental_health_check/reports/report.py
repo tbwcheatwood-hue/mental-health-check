@@ -149,12 +149,15 @@ def build_report_data(context: Mapping[str, Any] | None = None) -> dict[str, Any
         if isinstance(raw_crisis, (list, tuple, set))
         else []
     )
+    raw_ai = source.get("ai_summary")
+    ai_summary = _json_safe(dict(raw_ai)) if isinstance(raw_ai, Mapping) else None
     return {
         "report_version": REPORT_VERSION,
         "metadata": {
             "generated_at": generated_at,
             "privacy_mode": _clean_text(source.get("privacy_mode") or "ephemeral", max_length=100),
             "local_only": True,
+            "ai_assisted": bool(ai_summary),
             "scope": FOOTER_SCOPE,
             "local_generation": FOOTER_LOCAL,
             "footer": f"{FOOTER_SCOPE} {FOOTER_LOCAL}",
@@ -176,6 +179,7 @@ def build_report_data(context: Mapping[str, Any] | None = None) -> dict[str, Any
         "differential_questions": differential_questions,
         "safety_plan": _json_safe(_mapping_or_empty(source.get("safety_plan"))) or None,
         "crisis_flags": crisis_flags,
+        "ai_summary": ai_summary,
     }
 
 
@@ -185,20 +189,37 @@ def _fmt_bool(value: Any) -> str:
 
 def markdown_from_data(data: Mapping[str, Any]) -> str:
     meta = data["metadata"]
-    lines: list[str] = [
-        "# Clinician Prep Summary",
-        "",
-        f"Generated: {_md_text(meta.get('generated_at', ''), single_line=True)}  ",
-        f"Privacy mode: {_md_text(meta.get('privacy_mode', ''), single_line=True)}  ",
-        f"Local only: {_fmt_bool(meta['local_only'])}",
-        "",
-        f"> {_md_text(meta.get('scope') or FOOTER_SCOPE)}",
-        "",
-        f"> {_md_text(meta.get('notice', ''))}",
-        "",
-        "## Completed Screening Screens",
-        "",
-    ]
+    ai_summary = data.get("ai_summary")
+    ai_block = ai_summary if isinstance(ai_summary, Mapping) else None
+    lines: list[str] = ["# Clinician Prep Summary", ""]
+    alerts: list[Any] = []
+    if ai_block and isinstance(ai_block.get("safety_alert"), list):
+        alerts.extend(ai_block.get("safety_alert") or [])
+    for flag in data.get("crisis_flags") or []:
+        if flag and flag not in alerts:
+            alerts.append(flag)
+    if alerts:
+        lines.extend(["## Acute Risk & Safety Alert", "", "> **ACUTE RISK & SAFETY ALERT**", ""])
+        for alert in alerts:
+            lines.append(f"> {_md_text(alert)}")
+        lines.append("")
+    lines.extend(
+        [
+            f"Generated: {_md_text(meta.get('generated_at', ''), single_line=True)}  ",
+            f"Privacy mode: {_md_text(meta.get('privacy_mode', ''), single_line=True)}  ",
+            f"Local only: {_fmt_bool(meta['local_only'])}",
+            "",
+            f"> {_md_text(meta.get('scope') or FOOTER_SCOPE)}",
+            "",
+            f"> {_md_text(meta.get('notice', ''))}",
+            "",
+        ]
+    )
+    if ai_block:
+        from ..ai_summary import ai_sections_markdown
+
+        lines.append(ai_sections_markdown(ai_block))
+    lines.extend(["## Completed Screening Screens", ""])
     if data["screeners"]:
         for item in data["screeners"]:
             lines.append(f"### {_md_text(item.get('name') or item.get('instrument_id'), single_line=True)}")

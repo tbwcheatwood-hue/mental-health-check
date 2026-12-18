@@ -5,8 +5,9 @@ The default session is ephemeral: **nothing is written to disk**. It keeps the
 original **Depression (PHQ-2)** and **Anxiety (GAD-2)** screens and adds a
 declarative screening library of **45 validated instruments across 11 categories**,
 an adaptive two-stage check, an optional local encrypted vault, a structured
-DSM-5-TR reference workbench, a crisis/safety flow, and an offline clinician
-prep summary export.
+DSM-5-TR reference workbench, a crisis/safety flow, an offline clinician
+prep summary export, and an opt-in local-only AI Clinician Summary generator
+(off by default, zero cloud).
 
 Mental Health Check is a **screening and preparation aid, not a diagnosis**. It
 does not assess immediate safety, give emergency care, or replace a qualified
@@ -66,10 +67,21 @@ healthcare professional.
   zero disk writes.
 - **Clinician prep export.** Build a Markdown/JSON/PDF summary in memory, then
   explicitly save it to a local file you choose. Reports carry a non-diagnostic
-  scope and "generated locally" footer.
+  scope and "generated locally" footer. An optional **Local AI Clinician
+  Summary** card in Privacy & Settings can synthesize completed screeners,
+  cross-cutting/functioning results, context, and actively evaluated DSM-5-TR
+  reference checkpoints (not a diagnosis) into a structured handoff brief. It is off by default;
+  loopback is allowed, private LAN/Tailscale needs an explicit toggle, and
+  public or external endpoints are rejected. The deterministic summary stays
+  the default and an immutable ground-truth appendix always appears beneath the
+  AI draft.
 - **Crisis protocol.** An acute safety answer triggers a persistent banner with
   U.S. 988/911 wording and a local-service note. It is acknowledged explicitly
   and can open the offline safety plan; nothing dials or sends automatically.
+- **No cloud, no telemetry.** The default app opens no sockets. The optional
+  Local AI feature uses only Python's standard library and only talks to a
+  loopback or explicitly allowed private local endpoint you choose; there are
+  no cloud SDKs, accounts, API keys, or telemetry.
 - **Screeners hub.** Category pills, instant search over acronyms, names, and
   symptom keywords, item/time/Brief-or-Full badges, branching gates, a stepped
   0–100% DES-II control, brief-to-full escalation with editable prefilled
@@ -80,8 +92,8 @@ dark, Warm Paper light, and bold High-Contrast), Compact/Default/Large density
 scaling, text-size scaling, reduced-motion support, Focus Mode with number-key
 selection and Enter/Backspace/Esc keys, a Ctrl+K command palette, and
 Ctrl+Shift+W panic wipe.
-- **No dependencies beyond Python and Tk.** No pip packages, accounts,
-  telemetry, model calls, or network connection are needed.
+- **No dependencies beyond Python and Tk.** No pip packages or accounts are
+  needed. Local AI is opt-in, local-only, and disabled by default.
 
 ## Screening instruments and scoring
 
@@ -204,6 +216,10 @@ unchecked and the entry is marked provisional.
   local PDF in Settings and press Save does the app write a small local JSON
   page-reference index (`dsm_pdf_index.json`). No PDF is copied, uploaded, or
   included in the repo or installed app.
+- **Local AI ephemeral compliance:** In Ephemeral Mode, prompts, model replies,
+  snapshots, and AI drafts live only in memory. No prompt or reply is written
+  to disk or logs. **Panic Clear (`Ctrl+Shift+W`)** cancels any in-flight
+  generation and wipes cached AI drafts and the payload inspector immediately.
 - **Explicit reports only:** Preview builds the summary in memory. A file is
   written only after you choose Export and select a path. Exported reports are
   ordinary files outside the app and are your responsibility to store securely.
@@ -213,8 +229,20 @@ unchecked and the entry is marked provisional.
 The export view shows a live Markdown preview and writes Markdown, JSON, or
 PDF on demand. It includes completed screeners with answers and calculations,
 the 13-domain profile, functioning score, stressor tags, cultural context,
-notes and routine notes, DSM-5-TR reference entries with codes and differential
-questions, the safety plan, and crisis flags. Every report carries:
+notes and routine notes, DSM-5-TR reference entries (not a diagnosis) with
+codes and differential questions, the safety plan, and crisis flags. A mode pill switches between
+**Deterministic Summary** (default) and **AI-Enhanced Brief**. The AI mode is
+available only after enabling Local AI in Settings and completing at least one
+screener or adding a DSM-5-TR reference checkpoint (not a diagnosis); it runs on a background
+worker thread with progress and Cancel, and falls back calmly to the
+deterministic summary if the local server is unreachable or returns malformed
+JSON. The AI draft is labeled `LOCAL AI DRAFT • VERIFIED AGAINST SESSION DATA`
+or amber `VERIFICATION WARNING — REVIEW MISMATCHES` when the post-verifier
+finds a score, screener, ICD-10-CM code, safety omission, or diagnostic-phrasing
+mismatch. A deterministic **Acute Risk & Safety Alert** is pinned at the top
+from session data, never from the model, and a **Deterministic Ground-Truth
+Appendix** always renders beneath the AI narrative. **Inspect Local Payload**
+shows the exact JSON snapshot sent to the local model. Every report carries:
 
 - “Clinical preparation summary. Not a diagnosis. It does not replace
   assessment by a licensed clinician.”
@@ -228,9 +256,16 @@ Report content and calculations are available for review in the tests.
 - **Answers stay in memory by default.** There are no accounts, telemetry,
   recent-answer lists, or crash reports. Reset, Back, Retake, Choose another
   screen, Panic Wipe, and window close clear the session in ephemeral mode.
-- **No network or AI.** No module imports networking, browser, process-launch,
-  logging, or AI-client libraries. Scoring and evaluation are fixed local
-  logic; nothing is sent anywhere.
+- **No network by default; local AI is opt-in.** No module imports browser,
+  process-launch, logging, or cloud AI-client libraries. The opt-in
+  `ai_summary` module uses only Python standard-library networking and performs
+  no call while Local AI is off. When enabled it validates the base URL before
+  every connection, resolves hostnames and accepts only loopback addresses or,
+  with the explicit toggle, RFC1918 private LAN and Tailscale CGNAT addresses.
+  Public and external addresses are always rejected. The local HTTP opener
+  ignores proxy environment variables, blocks every redirect, and connects
+  only to the validated IP address to resist DNS rebinding. No API keys,
+  accounts, or telemetry exist. Scoring and evaluation stay fixed local logic.
 - **No logs or printed answers.** The app never prints answers or results.
 - **No automatic clipboard action.** Copy opens an exact preview first. Nothing
   is sent automatically, and the app never opens a browser or dials a number.
@@ -374,13 +409,19 @@ reports, a vault stored at a custom `MHC_VAULT_PATH`, or clipboard text.
    only the current session exists), with stressor tags shown next to
    meaningful shifts.
 7. **Clinician Summary:** preview Markdown and export Markdown, JSON, or PDF
-   to a path you choose.
+   to a path you choose. Switch to **AI-Enhanced Brief** after enabling Local
+   AI, press **Generate AI Brief** (background worker with Cancel), inspect the
+   exact payload, review verification warnings, or choose **Revert to
+   Deterministic Summary**.
 8. **Crisis & Safety:** view U.S. 988/911 and local-service guidance and write
    an offline safety plan. Save keeps it in memory in ephemeral mode or in the
    unlocked vault.
 9. **Privacy & Settings:** switch theme/font scale, manage the vault (create,
-   unlock, lock, wipe, switch to ephemeral), and optionally link a local PDF
-   path and page references.
+   unlock, lock, wipe, switch to ephemeral), optionally link a local PDF path
+   and page references, and configure **Local AI Clinician Summary** (opt-in
+   toggle, backend preset, base URL with live validation, private LAN/Tailscale
+   toggle, Detect Models, model dropdown, temperature 0.0–0.2, timeout 30–180s,
+   and Test Connection).
 10. **Reset** clears the session and returns to Overview. **Panic Wipe** clears
     memory, locks any vault, and returns to a neutral Home screen immediately.
 
@@ -441,6 +482,7 @@ when Tk cannot connect to a display.
 | `test_dsm.py` | Schema integrity (22 chapters, 76 entries), age-adjusted ADHD thresholds, duration/rule-out gates, modifiers/specifiers, ICD resolution, screener hints, differential matrix, local PDF index |
 | `test_storage_privacy.py` | Ephemeral zero-write, vault encryption/tamper/wipe, compliance with scoring/routing/risk, stressor/cultural validation, trends, default ephemeral UI flow |
 | `test_export.py` | Report data, Markdown/JSON/PDF rendering, footer/non-diagnostic scope, explicit file writes only, unsupported formats |
+| `test_ai_summary.py` | Offline mocked local HTTP: loopback/private-LAN/public endpoint guard and DNS rebinding rejection, pinned-IP/no-proxy/no-redirect opener, Ollama and LM Studio/OpenAI-compatible adapters, strict-schema fallback, timeout/malformed recovery, snapshot builder, anti-hallucination verifier, safety pinning, Markdown escaping, AI+appendix exports |
 | `test_ui_upgrade.py` | Focus mode keyboard flow, pause/resume, panic wipe, sidebar navigation, command palette, vault wiring, crisis banner, safety plan, workbench hints/specifiers, export files |
 | `test_ui_expanded.py` | Screeners hub categories/search, escalation prefill, branching UI skip, DES-II stepped scale, crisis banner triggers, subscale/domain results, export inclusion |
 
@@ -473,6 +515,7 @@ mental-health-check/
 │   ├── dsm/                  Schema loader, evaluator, codes, differential, PDF index (not a diagnosis; background context only)
 │   ├── adaptive/             Stage 1 scoring, functioning check, context validation
 │   ├── storage/              Ephemeral store, encrypted vault, trend helpers
+│   ├── ai_summary.py         Opt-in local-only AI client, snapshot builder, verifier, safety/appendix
 │   ├── reports/              In-memory report data and Markdown/JSON/PDF export
 │   └── ui/                   Modular Tk app (app.py, layout, theme, widgets, views)
 ├── packaging/
@@ -586,8 +629,10 @@ Before any public release:
   the intended distribution.
 - Re-run the full test suite, launcher tests, and privacy checks on the target
   Linux environment.
-- Do not add accounts, analytics, network calls, AI scoring, or emergency
-  dispatch without a new privacy and clinical review.
+- Do not add accounts, analytics, cloud AI, public network calls, AI scoring,
+  or emergency dispatch without a new privacy and clinical review. Any change
+  to the local-only AI endpoint allowlist or verification guardrails needs a
+  fresh privacy review.
 
 ## Contributing and checks
 

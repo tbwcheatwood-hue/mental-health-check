@@ -6,7 +6,8 @@ Review date: 2026-12-18
 
 This is a code and privacy review of `mental_health_check/` and its tests,
 updated for the adaptive screening, encrypted-vault, clinician-export, crisis
-protocol, and modular Tk interface upgrade. It covers local storage, network
+protocol, modular Tk interface upgrade, and the opt-in local-only AI Clinician
+Summary generator. It covers local storage, network
 use, logging, clipboard behavior, in-memory clearing, urgent-help and crisis
 content, export behavior, shipped content, and the opt-in local PDF reference
 index. It keeps the original legacy app findings and re-checks them.
@@ -35,9 +36,15 @@ legacy version; it is recorded as resolved below.
 
 | Area | Test(s) | Result |
 | --- | --- | --- |
-| Top-level package imports are allowlisted and exclude network, persistence, logging, process, or AI-client modules | `test_privacy_safety.py` static import test | Pass |
-| Top-level package has no AST calls to file-write, network, logging, or process APIs; no AI/telemetry/health-advice literals; no percentage strings; diagnosis language only in negations | `test_privacy_safety.py` static AST and literals tests | Pass |
-| Every subpackage module (`adaptive`, `dsm`, `reports`, `storage`, `ui`) imports no network, socket, browser, process-launch, or logging modules | `test_privacy_safety.py` subpackage import test | Pass |
+| Top-level package imports are allowlisted and exclude persistence, logging, process, or cloud AI-client modules; the opt-in `ai_summary.py` module uses only standard-library local networking primitives | `test_privacy_safety.py` static import test | Pass |
+| Top-level package has no AST calls to file-write, network, logging, or process APIs; `ai_summary.py` has no file-write, logging, or process calls; no cloud telemetry/health-advice literals; no percentage strings; diagnosis language in non-AI files only in negations | `test_privacy_safety.py` static AST and literals tests | Pass |
+| Every non-AI subpackage module (`adaptive`, `dsm`, `reports`, `storage`, `ui`) and top-level module imports no network, socket, browser, process-launch, or logging modules | `test_privacy_safety.py` subpackage import test | Pass |
+| Local AI off (default) opens zero sockets, makes no DNS lookup, and makes no model discovery or generation request, including from Settings and Clinician Summary views | `test_privacy_safety.py` runtime Local AI test; `test_ai_summary.py` disabled-default test | Pass |
+| Local AI endpoint guard allows loopback only by default, requires explicit opt-in for RFC1918 LAN and Tailscale CGNAT, and rejects every public/routable address, external domain resolution, mixed DNS answer, credential URL, and non-HTTP scheme before any connection | `test_ai_summary.py` endpoint guard tests | Pass |
+| Mocked local HTTP adapters cover LM Studio/OpenAI-compatible `/v1/models` and `/v1/chat/completions` with strict `json_schema`, Ollama `/api/tags` and `/api/chat` with `format` schema, fallback to `json_object`/`json`, timeouts, malformed JSON, and schema errors | `test_ai_summary.py` adapter tests | Pass |
+| Snapshot builder combines screeners, cross-cutting/WHODAS, stressors, cultural notes, and actively evaluated DSM-5-TR workbench entries (not a diagnosis); verifier catches altered scores, invented ICD-10-CM codes, unlisted screeners, missing safety mention, and definitive diagnostic phrasing | `test_ai_summary.py` snapshot and verifier tests | Pass |
+| Deterministic Acute Risk & Safety Alert is pinned at the top from session data regardless of AI text; immutable Deterministic Ground-Truth Appendix renders beneath the AI draft and exports in Markdown, PDF, and JSON | `test_ai_summary.py` safety pinning and export tests | Pass |
+| Settings and Clinician Summary UI: default-off toggle, live endpoint validation, preset/temperature/timeout controls, background generation, Cancel, error fallback, payload inspector, and Panic Clear wiping cached drafts and inspector | `test_ui_flows.py`, `test_ui_states.py` Local AI tests | Pass |
 | No uploaded PDF or `.cloud-attachments`, no PDF file in project, no diagnostic-manual content in top-level package, and only negated/non-endorsement mentions in docs | `test_privacy_safety.py` shipped-content test; `test_dsm.py` no-PDF test | Pass (no DSM manual content, no PDF, no APA endorsement claim, no uploaded attachment) |
 | Default real-Tk legacy flow writes no Python files, opens no socket, launches no browser/process, and emits no logging or printed output under guards | `test_privacy_safety.py` runtime trap test | Pass |
 | Child process with fresh temp HOME, cache, config, data, state, tmp, and cwd leaves no files and prints nothing | `test_privacy_safety.py` fresh-environment test | Pass |
@@ -61,11 +68,14 @@ legacy version; it is recorded as resolved below.
   default app store is ephemeral; the new Stage 1 flow, workbench additions,
   report preview/rendering, and safety-plan save all run under a monkeypatched
   write-blocking guard with no write attempts.
-- No module in the package imports networking, browser, process-launch,
-  logging, or AI-client libraries. The static test now scans every `.py` file
-  in the top-level package and all subpackages for banned import roots. The
-  vault/report modules import local standard-library modules for hashing,
-  encoding, JSON, paths, and time only.
+- No non-AI module in the package imports networking, browser, process-launch,
+  logging, or cloud AI-client libraries. The static test scans every `.py` file
+  in the top-level package and all subpackages for banned import roots; the
+  opt-in `ai_summary.py` module is reviewed separately and may import only
+  standard-library `socket`, `urllib`, `json`, `ipaddress`, `re`, `math`, and
+  time modules, with no file-write, logging, or process calls. The vault/report
+  modules import local standard-library modules for hashing, encoding, JSON,
+  paths, and time only.
 - The legacy runtime guard and fresh-HOME child-process tests still pass: a
   full flow leaves no files and prints nothing.
 
@@ -195,6 +205,55 @@ the mutation itself raises, and a successful unlock tightens an older vault
 file back to `0600`. Trend helpers skip malformed records and non-integer
 scores instead of raising while reading a corrupted local file. Tests in
 `test_export.py` and `test_storage_privacy.py` cover these paths.
+
+## Opt-in local AI clinician summary
+
+- **Off by default, zero cloud.** `ai_summary.py` is disabled unless the user
+turns on **Enable Local AI Synthesis** in Privacy & Settings. While off, the
+app opens no sockets, performs no DNS lookup, and makes no model discovery or
+generation request. There are no cloud SDKs, accounts, API keys, or telemetry
+services; supported backends are LM Studio/OpenAI-compatible (`/v1/models`,
+`/v1/chat/completions`), native Ollama (`/api/tags`, `/api/chat`), and a
+custom local OpenAI-compatible endpoint.
+- **Strict endpoint allowlist.** Before every connection, the base URL scheme,
+credentials, host, port, and all resolved addresses are checked. Loopback
+(`localhost`, `127.0.0.1`, `::1`) is allowed. RFC1918 private LAN and Tailscale
+CGNAT (`100.64.0.0/10`) are allowed only when the user explicitly toggles
+**Allow private LAN / Tailscale IPs**. Public/routable addresses, external
+domains, DNS answers with any public address, non-HTTP schemes, and credentials
+in URLs are rejected. Redirects are blocked outright, environment proxy
+variables are ignored by the dedicated local opener, and each socket connects
+to the exact validated IP address from the checked DNS answer to prevent DNS
+rebinding.
+- **Structured local draft with verification.** The snapshot builder uses only
+verified session data: completed screeners with recall windows, scores, bands,
+subscales, gates and notable items; cross-cutting and WHODAS results; stressor
+tags and cultural notes; actively evaluated DSM-5-TR reference checkpoints (not a diagnosis) with
+criterion counts/status, subtype, specifiers, modifiers and ICD-10-CM reference
+codes; optional vault-only longitudinal deltas when the user opts in; and
+explicit safety booleans. The model is constrained to a strict JSON schema at
+low temperature (0.0–0.2), with a graceful fallback to JSON-object mode if a
+local model rejects strict grammar. A pure-Python post-verifier checks score
+pairs, cited metrics, screener acronyms, ICD-10-CM codes, definitive diagnostic
+phrasing, and safety omissions. The deterministic **Acute Risk & Safety Alert**
+is pinned at the top from snapshot data, never from the model, and the immutable
+**Deterministic Ground-Truth Appendix** always renders and exports beneath the
+AI narrative. Mismatches show amber **VERIFICATION WARNING — REVIEW MISMATCHES**
+badges with a one-click **Revert to Deterministic Summary**.
+- **Ephemeral zero-write and Panic Clear.** In Ephemeral Mode, prompts, replies,
+snapshots, and AI drafts stay only in memory; nothing is written to disk or log
+files. **Panic Clear (`Ctrl+Shift+W`)** and **Cancel** stop in-flight generation,
+close the active connection, and wipe cached AI drafts, payloads, and the
+payload inspector immediately. Unreachable servers,
+timeouts, malformed JSON, or schema failures show an inline error banner and
+preserve the deterministic summary without losing user work.
+- **Limitation:** A local model can still produce wrong or biased prose. The
+verifier catches specific score, code, acronym, diagnostic-language, and safety
+omissions, but it is not a clinical reviewer. A licensed clinician must verify
+every statement against the deterministic appendix. Local model servers are
+separate processes on the same device or trusted LAN; their own logs and
+memory are outside this app's control. These features are not a diagnosis and
+do not replace clinical assessment.
 
 ## Residual risks and limitations
 

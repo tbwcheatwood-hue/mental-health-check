@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 from typing import Any
 
 from ..theme import FONT_LABELS, FONT_SCALES, THEME_LABELS, THEME_NAMES
@@ -58,7 +59,8 @@ def render(app: Any, page: tk.Frame) -> None:
         page,
         "Defaults are private and local. Ephemeral Session Mode writes nothing. The encrypted "
         "vault is opt-in and uses a passphrase that never leaves this device. There are no "
-        "accounts, telemetry, network calls or AI.",
+        "accounts or telemetry. Optional Local AI Clinician Summary is off by default and only "
+        "connects to an explicitly allowed loopback or private endpoint you choose.",
         fg=palette.muted,
         bg=palette.bg,
         wraplength=720,
@@ -164,6 +166,222 @@ def render(app: Any, page: tk.Frame) -> None:
     _btn(app, actions, "Lock vault", app.lock_vault, key="vault_lock").pack(side="left", padx=(6, 0))
     _btn(app, actions, "Wipe vault", app.wipe_vault, key="vault_wipe").pack(side="left", padx=(6, 0))
     tk.Label(inner, textvariable=app.vault_status_text, font=app.fonts["small_bold"], fg=palette.accent_dark, bg=palette.surface, anchor="w", justify="left").pack(fill="x", pady=(8, 0))
+
+    # -------------------------------------------------- local AI summary
+    try:
+        app._sync_ai_vars_from_settings()
+    except (AttributeError, tk.TclError):
+        pass
+    from ... import ai_summary
+
+    card, inner = _card(app, page)
+    title_row = tk.Frame(inner, bg=palette.surface)
+    title_row.pack(fill="x")
+    _lbl(app, title_row, "Local AI Clinician Summary", font="h3").pack(side="left")
+    badge = tk.Label(
+        title_row,
+        text="Local-Only \u2022 Zero Cloud",
+        font=app.fonts["small_bold"],
+        fg=palette.on_accent,
+        bg=palette.accent,
+        padx=8,
+        pady=2,
+    )
+    badge.pack(side="left", padx=(10, 0))
+    _lbl(
+        app,
+        inner,
+        "Opt-in. When off (default), no connection is opened and the deterministic summary stays "
+        "the default. Loopback is allowed; private LAN and Tailscale need the explicit toggle below. "
+        "Public addresses and external domains are rejected before any connection.",
+        font="small",
+        fg=palette.muted,
+        wraplength=640,
+    ).pack(fill="x", pady=(4, 6))
+    toggle = tk.Checkbutton(
+        inner,
+        text="Enable Local AI Synthesis",
+        variable=app.ai_enabled_var,
+        command=lambda: app.set_ai_enabled(bool(app.ai_enabled_var.get())),
+        font=app.fonts["body_bold"],
+        fg=palette.ink,
+        bg=palette.surface,
+        activebackground=palette.surface,
+        activeforeground=palette.ink,
+        selectcolor=palette.surface_alt,
+        anchor="w",
+        justify="left",
+        highlightthickness=1,
+        highlightbackground=palette.surface,
+        highlightcolor=palette.focus,
+    )
+    toggle.pack(fill="x", pady=(2, 6))
+    app.buttons["ai_enabled_toggle"] = toggle  # type: ignore[assignment]
+    app.ai_enabled_toggle = toggle
+
+    backend_row = tk.Frame(inner, bg=palette.surface)
+    backend_row.pack(fill="x", pady=(2, 4))
+    _lbl(app, backend_row, "Backend:", font="body_bold").pack(side="left")
+    for backend in ai_summary.BACKENDS:
+        _btn(
+            app,
+            backend_row,
+            ai_summary.BACKEND_LABELS[backend],
+            lambda b=backend: app.set_ai_backend(b),
+            key=f"ai_backend_{backend}",
+            kind="primary" if app.ai_settings.get("backend") == backend else "secondary",
+        ).pack(side="left", padx=(6, 0))
+
+    url_row = tk.Frame(inner, bg=palette.surface)
+    url_row.pack(fill="x", pady=(4, 2))
+    _lbl(app, url_row, "Base URL:", font="body_bold").pack(side="left")
+    url_entry = tk.Entry(
+        url_row,
+        textvariable=app.ai_base_url_var,
+        font=app.fonts["small"],
+        bg=palette.surface_alt,
+        fg=palette.ink,
+        insertbackground=palette.ink,
+        relief="flat",
+        highlightthickness=2,
+        highlightbackground=palette.border,
+        highlightcolor=palette.focus,
+    )
+    url_entry.pack(side="left", fill="x", expand=True, padx=(6, 6))
+    url_entry.bind("<KeyRelease>", app.on_ai_base_url_changed)
+    url_entry.bind("<FocusOut>", app.on_ai_base_url_changed)
+    app.ai_base_url_entry = url_entry
+    _btn(app, url_row, "Validate", app.on_ai_base_url_changed, key="ai_validate_endpoint").pack(side="left")
+    endpoint_label = tk.Label(
+        inner,
+        textvariable=app.ai_endpoint_status_text,
+        font=app.fonts["small_bold"],
+        fg=palette.accent_dark,
+        bg=palette.surface,
+        anchor="w",
+        justify="left",
+        wraplength=640,
+    )
+    endpoint_label.pack(fill="x", pady=(0, 4))
+    app.ai_endpoint_label = endpoint_label
+
+    lan_toggle = tk.Checkbutton(
+        inner,
+        text="Allow private LAN / Tailscale IPs",
+        variable=app.ai_allow_lan_var,
+        command=lambda: app.set_ai_allow_private_lan(bool(app.ai_allow_lan_var.get())),
+        font=app.fonts["small"],
+        fg=palette.ink,
+        bg=palette.surface,
+        activebackground=palette.surface,
+        activeforeground=palette.ink,
+        selectcolor=palette.surface_alt,
+        anchor="w",
+        justify="left",
+        highlightthickness=1,
+        highlightbackground=palette.surface,
+        highlightcolor=palette.focus,
+    )
+    lan_toggle.pack(fill="x")
+    app.buttons["ai_allow_lan_toggle"] = lan_toggle  # type: ignore[assignment]
+    app.ai_allow_lan_toggle = lan_toggle
+
+    model_row = tk.Frame(inner, bg=palette.surface)
+    model_row.pack(fill="x", pady=(6, 4))
+    _btn(app, model_row, "Detect Models", app.detect_ai_models_click, key="ai_detect_models").pack(side="left")
+    _lbl(app, model_row, "Model:", font="body_bold").pack(side="left", padx=(10, 0))
+    model_box = ttk.Combobox(
+        model_row,
+        textvariable=app.ai_model_var,
+        values=list(app.ai_settings.get("models") or []),
+        font=app.fonts["small"],
+        state="normal",
+        width=28,
+    )
+    model_box.pack(side="left", padx=(6, 0))
+    model_box.bind("<<ComboboxSelected>>", lambda _e: app.set_ai_model(app.ai_model_var.get()))
+    model_box.bind("<FocusOut>", lambda _e: app.set_ai_model(app.ai_model_var.get()))
+    model_box.bind("<Return>", lambda _e: app.set_ai_model(app.ai_model_var.get()))
+    app.ai_model_box = model_box
+    _btn(app, model_row, "Test Connection", app.test_ai_connection_click, key="ai_test_connection").pack(side="left", padx=(8, 0))
+
+    connection_label = tk.Label(
+        inner,
+        textvariable=app.ai_connection_status_text,
+        font=app.fonts["small_bold"],
+        fg=palette.accent_dark,
+        bg=palette.surface,
+        anchor="w",
+        justify="left",
+        wraplength=640,
+    )
+    connection_label.pack(fill="x", pady=(0, 4))
+    app.ai_connection_label = connection_label
+
+    options_row = tk.Frame(inner, bg=palette.surface)
+    options_row.pack(fill="x", pady=(2, 4))
+    _lbl(app, options_row, "Temperature:", font="body_bold").pack(side="left")
+    current_temp = float(app.ai_settings.get("temperature", 0.1))
+    for index, temperature in enumerate(ai_summary.TEMPERATURES):
+        _btn(
+            app,
+            options_row,
+            f"{temperature:.1f}",
+            lambda t=temperature: app.set_ai_temperature(t),
+            key=f"ai_temp_{index}",
+            kind="primary" if abs(current_temp - temperature) < 1e-6 else "secondary",
+        ).pack(side="left", padx=(6, 0))
+    _lbl(app, options_row, "Timeout (s):", font="body_bold").pack(side="left", padx=(12, 0))
+    timeout_box = tk.Spinbox(
+        options_row,
+        from_=ai_summary.MIN_TIMEOUT,
+        to=ai_summary.MAX_TIMEOUT,
+        increment=15,
+        textvariable=app.ai_timeout_var,
+        width=5,
+        font=app.fonts["small"],
+        bg=palette.surface_alt,
+        fg=palette.ink,
+        insertbackground=palette.ink,
+        relief="flat",
+        highlightthickness=2,
+        highlightbackground=palette.border,
+        highlightcolor=palette.focus,
+        command=lambda: app.set_ai_timeout(app.ai_timeout_var.get()),
+    )
+    timeout_box.pack(side="left", padx=(6, 0))
+    timeout_box.bind("<FocusOut>", lambda _e: app.set_ai_timeout(app.ai_timeout_var.get()))
+    timeout_box.bind("<Return>", lambda _e: app.set_ai_timeout(app.ai_timeout_var.get()))
+    app.ai_timeout_box = timeout_box
+
+    trends_toggle = tk.Checkbutton(
+        inner,
+        text="Include longitudinal score trends (unlocked vault only)",
+        variable=app.ai_include_trends_var,
+        command=lambda: app.set_ai_include_trends(bool(app.ai_include_trends_var.get())),
+        font=app.fonts["small"],
+        fg=palette.ink,
+        bg=palette.surface,
+        activebackground=palette.surface,
+        activeforeground=palette.ink,
+        selectcolor=palette.surface_alt,
+        anchor="w",
+        justify="left",
+        highlightthickness=1,
+        highlightbackground=palette.surface,
+        highlightcolor=palette.focus,
+    )
+    trends_toggle.pack(fill="x")
+    app.buttons["ai_include_trends_toggle"] = trends_toggle  # type: ignore[assignment]
+    _lbl(
+        app,
+        inner,
+        "Ephemeral Mode never writes prompts, replies, snapshots, or logs to disk. "
+        "Panic Clear wipes cached drafts and the payload inspector immediately.",
+        font="small",
+        fg=palette.muted,
+        wraplength=640,
+    ).pack(fill="x", pady=(4, 0))
 
     # ----------------------------------------------------- local PDF link
     card, inner = _card(app, page)

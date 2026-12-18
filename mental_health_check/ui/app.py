@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .. import adaptive, dsm, reports, storage
+from .. import adaptive, ai_summary, dsm, reports, storage
 from ..instruments import get_instrument, list_instruments
 from ..scales import active_question_numbers
 from ..screening import IncompleteScreenError, Session
@@ -438,6 +438,32 @@ class App:
         self.focus_mode = False
         self.focus_index = 0
         self.export_status_text = tk.StringVar(master=self.root, value="")
+        # Opt-in local-only AI Clinician Summary state (default OFF, no network).
+        self.ai_settings: dict[str, Any] = ai_summary.default_ai_settings()
+        self.export_mode = "deterministic"
+        self.ai_draft: dict[str, Any] | None = None
+        self.ai_payload: dict[str, Any] | None = None
+        self.ai_payload_visible = False
+        self.ai_loading = False
+        self._ai_request_id = 0
+        self._ai_cancel_event: threading.Event | None = None
+        self.ai_enabled_var = tk.BooleanVar(master=self.root, value=False)
+        self.ai_allow_lan_var = tk.BooleanVar(master=self.root, value=False)
+        self.ai_include_trends_var = tk.BooleanVar(master=self.root, value=False)
+        self.ai_base_url_var = tk.StringVar(master=self.root, value=ai_summary.DEFAULT_BASE_URLS["lm_studio"])
+        self.ai_model_var = tk.StringVar(master=self.root, value="")
+        self._syncing_ai_vars = False
+        self._ai_base_url_trace_id = self.ai_base_url_var.trace_add("write", self._on_ai_var_changed)
+        self._ai_model_trace_id = self.ai_model_var.trace_add("write", self._on_ai_var_changed)
+        self.ai_temperature_var = tk.StringVar(master=self.root, value="0.1")
+        self.ai_timeout_var = tk.StringVar(master=self.root, value="60")
+        self.ai_progress_text = tk.StringVar(master=self.root, value="")
+        self.ai_error_text = tk.StringVar(master=self.root, value="")
+        self.ai_status_text = tk.StringVar(master=self.root, value="")
+        self.ai_endpoint_status_text = tk.StringVar(master=self.root, value="Local endpoint allowed.")
+        self.ai_connection_status_text = tk.StringVar(master=self.root, value="")
+        self.ai_summary_hint_text = tk.StringVar(master=self.root, value="")
+        self.ai_payload_widget: tk.Text | None = None
         self.vault_status_text = tk.StringVar(master=self.root, value="")
         self.pdf_status_text = tk.StringVar(master=self.root, value="")
         self.safety_status_text = tk.StringVar(master=self.root, value="")
@@ -2526,6 +2552,7 @@ class App:
             return
         self._state_generation += 1
         self._drain_background_queue()
+        self._clear_ai_state()
         self.session.reset()
         self.focus_mode = False
         self.focus_index = 0
@@ -2825,6 +2852,7 @@ class App:
         self._show_calculation = False
         self._show_source = False
         self._state_generation += 1
+        self._clear_ai_state()
         self.clear_toasts()
         self._cancel_scheduled_ui()
         trace_id = getattr(self, "_screener_trace_id", None)
@@ -2834,6 +2862,18 @@ class App:
             except (tk.TclError, ValueError):
                 pass
             self._screener_trace_id = None
+        for attr, variable_name in (
+            ("_ai_base_url_trace_id", "ai_base_url_var"),
+            ("_ai_model_trace_id", "ai_model_var"),
+        ):
+            trace_id = getattr(self, attr, None)
+            variable = getattr(self, variable_name, None)
+            if trace_id and variable is not None:
+                try:
+                    variable.trace_remove("write", trace_id)
+                except (tk.TclError, ValueError):
+                    pass
+                setattr(self, attr, None)
         self._close_palette_window()
         if self._bg_after_id is not None:
             try:
@@ -3142,6 +3182,7 @@ class App:
         self._state_generation += 1
         self.clear_toasts()
         self._close_palette_window()
+        self._clear_ai_state()
         try:
             self._unbind_mousewheel()
         except tk.TclError:
@@ -4478,6 +4519,573 @@ class App:
         if self.screen == "workbench":
             self.render()
 
+    # ------------------------------------------------- local AI summary
+    def _sync_ai_vars_from_settings(self) -> None:
+        settings = ai_summary.normalize_settings(self.ai_settings)
+        self.ai_settings = settings
+        self._syncing_ai_vars = True
+        try:
+            for name, value in (
+                ("ai_enabled_var", bool(settings["enabled"])),
+                ("ai_allow_lan_var", bool(settings["allow_private_lan"])),
+                ("ai_include_trends_var", bool(settings["include_trends"])),
+                ("ai_base_url_var", str(settings["base_url"])),
+                ("ai_model_var", str(settings["model"])),
+                ("ai_temperature_var", str(settings["temperature"])),
+                ("ai_timeout_var", str(settings["timeout"])),
+            ):
+                variable = getattr(self, name, None)
+                if variable is not None:
+                    try:
+                        variable.set(value)
+                    except tk.TclError:
+                        pass
+        finally:
+            self._syncing_ai_vars = False
+        self._update_ai_endpoint_status()
+
+    def _on_ai_var_changed(self, *_args: Any) -> None:
+        if getattr(self, "_syncing_ai_vars", False) or getattr(self, "closed", False):
+            return
+        try:
+            self._read_ai_settings_from_vars()
+        except Exception:  # noqa: BLE001 - keep live validation non-blocking
+            pass
+
+    def _read_ai_settings_from_vars(self) -> dict[str, Any]:
+        def get(name: str, fallback: Any) -> Any:
+            variable = getattr(self, name, None)
+            if variable is None:
+                return fallback
+            try:
+                return variable.get()
+            except tk.TclError:
+                return fallback
+
+        raw = dict(self.ai_settings)
+        raw.update(
+            {
+                "enabled": bool(get("ai_enabled_var", raw.get("enabled", False))),
+                "base_url": get("ai_base_url_var", raw.get("base_url", "")),
+                "allow_private_lan": bool(get("ai_allow_lan_var", raw.get("allow_private_lan", False))),
+                "include_trends": bool(get("ai_include_trends_var", raw.get("include_trends", False))),
+                "model": get("ai_model_var", raw.get("model", "")),
+                "temperature": get("ai_temperature_var", raw.get("temperature", 0.1)),
+                "timeout": get("ai_timeout_var", raw.get("timeout", 60)),
+            }
+        )
+        self.ai_settings = ai_summary.normalize_settings(raw)
+        self._update_ai_endpoint_status()
+        return dict(self.ai_settings)
+
+    def _update_ai_endpoint_status(self) -> None:
+        variable = getattr(self, "ai_endpoint_status_text", None)
+        if variable is None:
+            return
+        try:
+            if not self.ai_settings.get("enabled"):
+                variable.set("LOCAL AI OFF \u2014 no network connection will be made.")
+                return
+            ok, message = ai_summary.endpoint_indicator(
+                str(self.ai_settings.get("base_url") or ""),
+                allow_private_lan=bool(self.ai_settings.get("allow_private_lan", False)),
+                resolve_hostname=False,
+            )
+            variable.set(("ALLOWED: " if ok else "BLOCKED: ") + message)
+        except tk.TclError:
+            pass
+
+    def on_ai_base_url_changed(self, *_args: Any) -> None:
+        self._read_ai_settings_from_vars()
+
+    def set_ai_base_url(self, value: str) -> None:
+        if self.closed:
+            return
+        try:
+            self.ai_base_url_var.set(str(value or ""))
+        except tk.TclError:
+            return
+        self.on_ai_base_url_changed()
+
+    def set_ai_enabled(self, value: bool) -> None:
+        if self.closed:
+            return
+        enabled = bool(value)
+        self._read_ai_settings_from_vars()
+        self.ai_settings["enabled"] = enabled
+        try:
+            self.ai_enabled_var.set(enabled)
+        except tk.TclError:
+            pass
+        if not enabled:
+            self._clear_ai_state()
+            self.ai_status_text.set("Local AI is off. The deterministic summary remains the default.")
+        self._update_ai_endpoint_status()
+        self._save_session_preferences()
+        self._sync_ai_vars_from_settings()
+        self.render()
+
+    def set_ai_allow_private_lan(self, value: bool) -> None:
+        if self.closed:
+            return
+        self._read_ai_settings_from_vars()
+        self.ai_settings["allow_private_lan"] = bool(value)
+        self.ai_allow_lan_var.set(bool(value))
+        self._update_ai_endpoint_status()
+        self._save_session_preferences()
+        self._sync_ai_vars_from_settings()
+        if self.screen == "settings":
+            self.render()
+
+    def set_ai_backend(self, backend: str) -> None:
+        if self.closed:
+            return
+        if backend not in ai_summary.BACKENDS:
+            return
+        self._read_ai_settings_from_vars()
+        self.ai_settings["backend"] = backend
+        self.ai_settings["base_url"] = ai_summary.DEFAULT_BASE_URLS[backend]
+        self.ai_settings["models"] = []
+        self.ai_settings["model"] = ""
+        self._update_ai_endpoint_status()
+        self._save_session_preferences()
+        self._sync_ai_vars_from_settings()
+        if self.screen == "settings":
+            self.render()
+
+    def set_ai_temperature(self, value: Any) -> None:
+        if self.closed:
+            return
+        self._read_ai_settings_from_vars()
+        try:
+            temperature = float(value)
+        except (TypeError, ValueError):
+            return
+        if not any(abs(temperature - option) < 1e-6 for option in ai_summary.TEMPERATURES):
+            return
+        self.ai_settings["temperature"] = temperature
+        self._sync_ai_vars_from_settings()
+        self._save_session_preferences()
+        if self.screen == "settings":
+            self.render()
+
+    def set_ai_timeout(self, value: Any) -> None:
+        if self.closed:
+            return
+        self._read_ai_settings_from_vars()
+        try:
+            timeout = int(value)
+        except (TypeError, ValueError):
+            timeout = 60
+        self.ai_settings["timeout"] = min(ai_summary.MAX_TIMEOUT, max(ai_summary.MIN_TIMEOUT, timeout))
+        self._sync_ai_vars_from_settings()
+        self._save_session_preferences()
+
+    def set_ai_model(self, model: str) -> None:
+        if self.closed:
+            return
+        self._read_ai_settings_from_vars()
+        self.ai_settings["model"] = str(model or "").strip()
+        self._save_session_preferences()
+        self._sync_ai_vars_from_settings()
+
+    def set_ai_include_trends(self, value: bool) -> None:
+        if self.closed:
+            return
+        self._read_ai_settings_from_vars()
+        self.ai_settings["include_trends"] = bool(value)
+        self.ai_include_trends_var.set(bool(value))
+        self._save_session_preferences()
+
+    def detect_ai_models_click(self) -> None:
+        if self.closed:
+            return
+        settings = self._read_ai_settings_from_vars()
+        if not settings.get("enabled"):
+            self.ai_connection_status_text.set("Enable Local AI first. No network request was made.")
+            return
+        ok, message = ai_summary.endpoint_indicator(
+            str(settings.get("base_url") or ""),
+            allow_private_lan=bool(settings.get("allow_private_lan", False)),
+        )
+        if not ok:
+            self.ai_connection_status_text.set(message)
+            return
+        busy = self.buttons.get("ai_detect_models")
+        self.ai_connection_status_text.set("Looking for local models...")
+
+        def work() -> list[str]:
+            return ai_summary.detect_models(settings)
+
+        def done(models: list[str]) -> None:
+            self.ai_settings["models"] = list(models)
+            if models and not self.ai_settings.get("model"):
+                self.ai_settings["model"] = models[0]
+                try:
+                    self.ai_model_var.set(models[0])
+                except tk.TclError:
+                    pass
+            self.ai_connection_status_text.set(
+                f"Detected {len(models)} local model(s)." if models else "No local models found."
+            )
+            if self.screen == "settings":
+                self.render()
+
+        def error(exc: Exception) -> None:
+            self.ai_connection_status_text.set(str(exc))
+
+        self._run_background(work, done, error, busy_button=busy)
+
+    def test_ai_connection_click(self) -> None:
+        if self.closed:
+            return
+        settings = self._read_ai_settings_from_vars()
+        if not settings.get("enabled"):
+            self.ai_connection_status_text.set("Local AI is off. No connection was attempted.")
+            return
+        busy = self.buttons.get("ai_test_connection")
+        self.ai_connection_status_text.set("Testing local connection...")
+
+        def work() -> tuple[bool, str]:
+            return ai_summary.test_connection(settings)
+
+        def done(result: tuple[bool, str]) -> None:
+            ok, message = result
+            prefix = "Connected: " if ok else "Not connected: "
+            self.ai_connection_status_text.set((prefix + message).strip())
+
+        def error(exc: Exception) -> None:
+            self.ai_connection_status_text.set(str(exc))
+
+        self._run_background(work, done, error, busy_button=busy)
+
+    def _current_dsm_entry(self) -> dict[str, Any] | None:
+        if not self.dsm_selected:
+            return None
+        try:
+            disorder = dsm.load_schema_bundle().disorder(self.dsm_selected)
+        except (dsm.SchemaError, KeyError):
+            return None
+        work = self._dsm_work(self.dsm_selected)
+        answers = work.get("answers", {})
+        has_answers = any(
+            value not in (None, False, "", [], {}) for value in (answers or {}).values()
+        )
+        specifiers = {
+            group: sorted(values)
+            for group, values in (work.get("specifiers") or {}).items()
+            if values
+        }
+        active = bool(
+            has_answers
+            or specifiers
+            or work.get("subtype")
+            or work.get("reason")
+            or str(work.get("modifier") or "none") != "none"
+        )
+        if not active:
+            return None
+        evaluation = self.evaluate_current_dsm()
+        if evaluation is None:
+            return None
+        subtype_name = None
+        if evaluation.subtype_id:
+            subtype_name = next(
+                (
+                    s.get("name")
+                    for s in disorder.get("subtypes", [])
+                    if s.get("id") == evaluation.subtype_id
+                ),
+                evaluation.subtype_id,
+            )
+        specifier_names: list[str] = []
+        for group in disorder.get("specifiers", []) or []:
+            selected = evaluation.specifiers.get(str(group["id"]), ())
+            for option in group.get("options", []) or []:
+                if option.get("id") in selected:
+                    specifier_names.append(str(option.get("name")))
+        questions = [
+            f"Compare {disorder['name']} with {row.get('name', row.get('disorder_id'))}: {row.get('distinguish', '')}"
+            for row in disorder.get("differential", []) or []
+        ]
+        return {
+            "disorder_id": disorder["id"],
+            "disorder_name": disorder["name"],
+            "chapter": disorder["chapter"],
+            "icd10_code": evaluation.icd10_code,
+            "icd10_base_code": evaluation.icd10_base_code,
+            "icd10_notes": evaluation.icd10_notes,
+            "status": evaluation.status,
+            "provisional": evaluation.provisional,
+            "modifier": evaluation.modifier,
+            "subtype_id": evaluation.subtype_id,
+            "subtype_name": subtype_name,
+            "specifiers": {k: list(v) for k, v in evaluation.specifiers.items()},
+            "active_specifiers": specifier_names,
+            "reason": evaluation.reason,
+            "label": evaluation.label,
+            "criteria": evaluation.as_dict()["criteria"],
+            "flagged_criteria": [
+                item for item in evaluation.as_dict()["criteria"] if item["status"] != "unchecked"
+            ],
+            "differential_questions": questions,
+            "risk_note": disorder.get("risk", ""),
+            "age_at_evaluation": self._dsm_age_value(),
+        }
+
+    def _ai_trends(self, screeners: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not (self.store.mode == "vault" and self.store.unlocked):
+            return []
+        records = self.all_records()
+        history: dict[str, list[Any]] = {}
+        for record in records:
+            if record.get("kind") != "screener":
+                continue
+            instrument_id = str(record.get("instrument_id") or "")
+            if not instrument_id:
+                continue
+            score = record.get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                history.setdefault(instrument_id, []).append(score)
+        trends: list[dict[str, Any]] = []
+        for screener in screeners:
+            instrument_id = str(screener.get("instrument_id") or "")
+            current = screener.get("score")
+            if not instrument_id or not isinstance(current, (int, float)) or isinstance(current, bool):
+                continue
+            scores = history.get(instrument_id, [])
+            prior = None
+            if len(scores) >= 2 and scores[-1] == current:
+                prior = scores[-2]
+            elif scores and scores[-1] != current:
+                prior = scores[-1]
+            if prior is None or prior == current:
+                continue
+            acronym = str(screener.get("name") or instrument_id)
+            try:
+                acronym = get_instrument(instrument_id).short_name
+            except ValueError:
+                pass
+            delta = current - prior
+            trends.append(
+                {
+                    "instrument_id": instrument_id,
+                    "acronym": acronym,
+                    "prior_score": prior,
+                    "current_score": current,
+                    "delta": delta,
+                    "direction": "up" if delta > 0 else ("down" if delta < 0 else "same"),
+                }
+            )
+        return trends
+
+    def build_ai_snapshot(self) -> dict[str, Any]:
+        data = self.build_report()
+        entries = list(data.get("dsm_entries") or [])
+        extra_flags = list(self.crisis_reasons)
+        current = self._current_dsm_entry()
+        if current is not None:
+            replaced = False
+            for index, entry in enumerate(entries):
+                if entry.get("disorder_id") == current.get("disorder_id"):
+                    entries[index] = current
+                    replaced = True
+                    break
+            if not replaced:
+                entries.append(current)
+            try:
+                disorder = dsm.load_schema_bundle().disorder(current["disorder_id"])
+                work = self._dsm_work(current["disorder_id"])
+                for reason in self._endorsed_risk_reasons(disorder, work.get("answers", {})):
+                    if reason not in extra_flags:
+                        extra_flags.append(reason)
+            except (dsm.SchemaError, KeyError):
+                pass
+        include_trends = bool(
+            self.ai_settings.get("include_trends")
+            and self.store.mode == "vault"
+            and self.store.unlocked
+        )
+        screeners = list(data.get("screeners") or [])
+        trends = self._ai_trends(screeners) if include_trends else []
+        enriched_report = dict(data)
+        enriched_report["dsm_entries"] = entries
+        enriched_report["crisis_flags"] = extra_flags
+        return ai_summary.build_clinical_context_snapshot(
+            report_data=enriched_report,
+            trends=trends,
+            include_longitudinal=include_trends,
+        )
+
+    def _clear_ai_payload_widget(self) -> None:
+        widget = getattr(self, "ai_payload_widget", None)
+        if widget is not None:
+            try:
+                if widget.winfo_exists():
+                    widget.configure(state="normal")
+                    widget.delete("1.0", "end")
+                    widget.configure(state="disabled")
+            except tk.TclError:
+                pass
+            self.ai_payload_widget = None
+
+    def _discard_ai_draft(self, *, keep_payload: bool = False) -> None:
+        self.ai_draft = None
+        self.export_mode = "deterministic"
+        if not keep_payload:
+            self.ai_payload = None
+            self.ai_payload_visible = False
+        self._clear_ai_payload_widget()
+
+    def _clear_ai_state(self) -> None:
+        event = getattr(self, "_ai_cancel_event", None)
+        if event is not None:
+            try:
+                event.set()
+            except Exception:  # noqa: BLE001
+                pass
+        self._ai_cancel_event = None
+        self._ai_request_id = int(getattr(self, "_ai_request_id", 0)) + 1
+        self.ai_loading = False
+        self._discard_ai_draft()
+        for name in (
+            "ai_progress_text",
+            "ai_error_text",
+            "ai_status_text",
+            "ai_summary_hint_text",
+        ):
+            variable = getattr(self, name, None)
+            if variable is not None:
+                try:
+                    variable.set("")
+                except tk.TclError:
+                    pass
+
+    def set_export_mode(self, mode: str) -> None:
+        if self.closed:
+            return
+        if mode not in ("deterministic", "ai"):
+            return
+        self.export_mode = mode
+        if self.screen == "export":
+            self.render()
+
+    def toggle_ai_payload_inspector(self) -> None:
+        if self.closed:
+            return
+        self.ai_payload_visible = not self.ai_payload_visible
+        if self.screen == "export":
+            self.render()
+
+    def cancel_ai_generation(self) -> None:
+        if self.closed:
+            return
+        self._clear_ai_state()
+        self.ai_status_text.set("Generation cancelled. The deterministic summary is preserved.")
+        if self.screen == "export":
+            self.render()
+
+    def revert_to_deterministic_summary(self) -> None:
+        if self.closed:
+            return
+        self._clear_ai_state()
+        self.ai_status_text.set("Reverted to the deterministic summary.")
+        if self.screen == "export":
+            self.render()
+
+    def generate_ai_brief_click(self) -> None:
+        if self.closed or self.ai_loading:
+            return
+        settings = self._read_ai_settings_from_vars()
+        if not settings.get("enabled"):
+            self.ai_error_text.set("Local AI is off. Enable it in Privacy and Settings first.")
+            self.ai_summary_hint_text.set("Enable Local AI to generate an AI-enhanced brief.")
+            if self.screen == "export":
+                self.render()
+            return
+        ok, message = ai_summary.endpoint_indicator(
+            str(settings.get("base_url") or ""),
+            allow_private_lan=bool(settings.get("allow_private_lan", False)),
+        )
+        if not ok:
+            self.ai_error_text.set(message)
+            self.ai_status_text.set("Local endpoint rejected. Deterministic summary kept.")
+            if self.screen == "export":
+                self.render()
+            return
+        if not settings.get("model"):
+            self.ai_error_text.set("Choose or detect a local model first.")
+            self.ai_status_text.set("No model selected. Deterministic summary kept.")
+            if self.screen == "export":
+                self.render()
+            return
+        snapshot = self.build_ai_snapshot()
+        if not (snapshot.get("screeners") or snapshot.get("dsm_entries")):
+            self.ai_error_text.set(
+                "Complete a screener or add a DSM-5-TR reference item before generating a brief."
+            )
+            self.ai_status_text.set("Not enough session data for an AI brief.")
+            if self.screen == "export":
+                self.render()
+            return
+        self._ai_request_id += 1
+        request_id = self._ai_request_id
+        cancel_event = threading.Event()
+        self._ai_cancel_event = cancel_event
+        self.ai_loading = True
+        self.ai_error_text.set("")
+        self.ai_status_text.set("Generating local brief...")
+        self.ai_progress_text.set("Local model is reading the session snapshot...")
+        self._discard_ai_draft(keep_payload=True)
+        self.ai_payload = snapshot
+        if self.screen == "export":
+            self.render()
+
+        def work() -> tuple[int, dict[str, Any]]:
+            result = ai_summary.generate_ai_summary(
+                snapshot, settings, cancel_event=cancel_event
+            )
+            return request_id, result
+
+        def done(result: tuple[int, dict[str, Any]]) -> None:
+            returned_id, draft = result
+            if returned_id != self._ai_request_id:
+                return
+            self._ai_cancel_event = None
+            self.ai_loading = False
+            self.ai_progress_text.set("")
+            self.ai_error_text.set("")
+            draft = dict(draft)
+            draft["payload"] = snapshot
+            self.ai_draft = draft
+            self.ai_payload = snapshot
+            self.export_mode = "ai"
+            badge = draft.get("badge") or draft.get("headline") or ""
+            self.ai_status_text.set(
+                "Local AI brief ready. " + str(badge)
+            )
+            if self.screen == "export":
+                self.render()
+
+        def error(exc: Exception) -> None:
+            if self.closed or cancel_event is not self._ai_cancel_event:
+                return
+            self.ai_loading = False
+            self._ai_cancel_event = None
+            self.ai_progress_text.set("")
+            self._discard_ai_draft()
+            if isinstance(exc, ai_summary.AICancelledError):
+                self.ai_status_text.set("Generation cancelled. The deterministic summary is preserved.")
+            else:
+                self.ai_error_text.set(
+                    f"Local AI could not generate the brief: {exc} The deterministic summary is still available."
+                )
+                self.ai_status_text.set("Local AI unavailable. Deterministic summary preserved.")
+            if self.screen == "export":
+                self.render()
+
+        self._run_background(work, done, error)
+
     # ------------------------------------------------------------ trends/export
     def build_report(self) -> dict[str, Any]:
         records = self.all_records()
@@ -4522,6 +5130,21 @@ class App:
             latest_w = storage.latest_whodas(records)
             if latest_w:
                 whodas = latest_w.get("whodas")
+        ai_block = None
+        if self.export_mode == "ai" and isinstance(self.ai_draft, Mapping):
+            draft = self.ai_draft
+            ai_block = {
+                "label": draft.get("badge") or draft.get("headline") or ai_summary.DRAFT_BADGE_OK,
+                "badge": draft.get("badge") or draft.get("headline") or ai_summary.DRAFT_BADGE_OK,
+                "verified": bool(draft.get("verified", False)),
+                "warnings": list(draft.get("warnings") or []),
+                "safety_alert": list(draft.get("safety_alert") or []),
+                "sections": draft.get("sections") or {},
+                "appendix": draft.get("appendix") or {},
+                "model": draft.get("model") or "",
+                "backend": draft.get("backend") or self.ai_settings.get("backend") or "",
+                "generated_at": draft.get("generated_at") or "",
+            }
         return reports.build_report_data(
             {
                 "privacy_mode": "ephemeral" if self.store.mode == "ephemeral" else ("encrypted_vault_unlocked" if self.store.unlocked else "encrypted_vault_locked"),
@@ -4535,6 +5158,7 @@ class App:
                 "dsm_entries": self.all_dsm_entries(),
                 "safety_plan": self.all_safety_plan(),
                 "crisis_flags": list(self.crisis_reasons),
+                "ai_summary": ai_block,
             }
         )
 
@@ -5192,6 +5816,7 @@ class App:
                         "font_scale": self.font_scale_name,
                         "density": self.density_name,
                         "reduced_motion": self.reduced_motion,
+                        "ai": dict(self.ai_settings),
                     },
                     save=False,
                 )
@@ -5247,6 +5872,7 @@ class App:
                 pass
 
     def _clear_vault_caches(self) -> None:
+        self._clear_ai_state()
         self.dsm_entries_cache = []
         self.safety_plan = {}
         self.cultural_responses = {}
@@ -5279,6 +5905,9 @@ class App:
         settings = vault.settings()
         if isinstance(settings.get("reduced_motion"), bool):
             self.reduced_motion = settings["reduced_motion"]
+        if isinstance(settings.get("ai"), Mapping):
+            self.ai_settings = ai_summary.normalize_settings(settings["ai"])
+            self._sync_ai_vars_from_settings()
         theme_name = str(settings.get("theme") or self.theme_name)
         font_scale = str(settings.get("font_scale") or self.font_scale_name)
         density = str(settings.get("density") or self.density_name)
