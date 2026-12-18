@@ -126,9 +126,10 @@ _CSSRS = make_instrument(
     scoring=ScoringSpec(
         kind="cssrs",
         branch=BranchSpec(
-            gate_questions=(1, 2),
-            # If items 1 and 2 are both No, skip items 3-5. Item 6 asks
-            # about recent behavior and is always asked.
+            # If item 2 is No, skip items 3-5. Item 6 asks about recent
+            # behavior and is always asked.
+            gate_question=2,
+            stop_value=0,
             downstream=(3, 4, 5),
         ),
     ),
@@ -177,13 +178,13 @@ _CSSRS = make_instrument(
             "copyright notice."
         ),
         scoring_note=(
-            "Items 1 and 2 are gate questions. If both are answered no, items "
+            "Items 1 and 2 are always asked. If item 2 is answered No, items "
             "3-5 are skipped; item 6 about recent behavior is always asked. "
-            "If either gate item is yes, continue through items 3-6. Any yes "
-            "answer is a positive suicide-risk screen and opens the crisis "
-            "banner. Triage is shown as Low (items 1-2 only), Moderate "
-            "(items 3-5), or High (item 6 behavior) for discussion with a "
-            "qualified clinician; this app does not assign a diagnosis."
+            "If item 2 is Yes, continue through items 3-6. Any yes answer is "
+            "a positive suicide-risk screen and opens the crisis banner. "
+            "Triage is shown as Low (items 1-2 only), Moderate (items 3-5), "
+            "or High (item 6 behavior) for discussion with a qualified "
+            "clinician; this app does not assign a diagnosis."
         ),
         wording_note=(
             "The six plain-language recent screener questions follow the "

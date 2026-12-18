@@ -12,6 +12,7 @@ from .builders import (
 )
 from .schema import (
     BranchSpec,
+    CompoundSpec,
     Instrument,
     ResponseOption,
     ScoringSpec,
@@ -118,9 +119,13 @@ _GAD7 = make_instrument(
     ),
 )
 
-_FUNCTIONAL_PD = "In the last 4 weeks, did you ever have a sudden spell or attack when you felt frightened, anxious, or very uneasy?"
+_PD_GATE = [
+    "In the last 4 weeks, have you had an anxiety attack — suddenly feeling fear or panic?",
+    "Has this ever happened before?",
+    "Do some of these attacks come suddenly out of the blue — that is, in situations where you don't expect to be nervous or uncomfortable?",
+    "Do these attacks bother you a lot or are you worried about having another attack?",
+]
 _PD_SYMPTOMS = [
-    _FUNCTIONAL_PD,
     "Shortness of breath",
     "Heart pounding or racing",
     "Chest pain or discomfort",
@@ -140,24 +145,24 @@ _PHQ_PD = make_instrument(
     screen_name="Panic screen",
     title="Panic screen (PHQ Panic Module)",
     home_description=(
-        "A gate question about sudden panic attacks, followed by 11 somatic "
-        "panic symptoms only when the gate is positive."
+        "Four gate questions about panic attacks, followed by 11 somatic "
+        "symptoms only when item 1 is positive."
     ),
     question_stem=(
-        "In the last 4 weeks, have you had a sudden spell or attack when you "
-        "felt frightened, anxious, or very uneasy?"
+        "Answer Yes or No to each question about panic attacks in the last 4 "
+        "weeks. If you have not had an anxiety attack, answer No to question 1."
     ),
-    items=_PD_SYMPTOMS,
+    items=_PD_GATE + _PD_SYMPTOMS,
     options=YES_NO,
-    scored_numbers=range(2, 13),
+    scored_numbers=range(5, 16),
     threshold=4,
     max_score=11,
     scoring=ScoringSpec(
         kind="sum",
-        branch=BranchSpec(gate_question=1, stop_value=0, downstream=tuple(range(2, 13))),
-        bands=(
-            SeverityBand(0, 3, "Below threshold"),
-            SeverityBand(4, 11, "At or above threshold"),
+        branch=BranchSpec(gate_question=1, stop_value=0, downstream=tuple(range(2, 16))),
+        compound=CompoundSpec(
+            require_all_positive=(2, 3, 4),
+            cluster_min_counts=(("somatic symptoms", tuple(range(5, 16)), 4),),
         ),
     ),
     source=source_details(
@@ -178,14 +183,15 @@ _PHQ_PD = make_instrument(
         reuse_terms="No permission required to reproduce, translate, display or distribute.",
         reuse_terms_source="PHQ Screeners terms of use, https://www.phqscreeners.com/",
         scoring_note=(
-            "Item 1 is a screening gate. If it is answered No, the symptom "
-            "items are skipped and the score is 0. If Yes, count the 11 "
-            "somatic symptoms answered Yes; a count of 4 or more is at or "
-            "above the follow-up threshold."
+            "Item 1 is a screening gate. If it is answered No, items 2-15 are "
+            "skipped and the score is 0. If item 1 is Yes, answer items 2-4 "
+            "and the 11 somatic symptom items 5-15. The screen is positive "
+            "only when items 2, 3, and 4 are all Yes and at least 4 of the 11 "
+            "symptoms are Yes."
         ),
         wording_note=(
-            "Standard PHQ panic module gate and 11 somatic symptom labels; "
-            "the panic symptom list follows the public-domain PHQ form."
+            "Standard PHQ panic module: the four attack gate questions and "
+            "the 11 somatic symptom labels from the public-domain PHQ form."
         ),
         license_status="Public domain / free to reproduce (Pfizer release, PHQ Screeners)",
         recall_period="Past 4 weeks",
@@ -234,6 +240,14 @@ _PHQ15 = make_instrument(
         ResponseOption(1, "Bothered a little"),
         ResponseOption(2, "Bothered a lot"),
     ),
+    question_options={
+        4: (
+            ResponseOption(0, "Not bothered at all"),
+            ResponseOption(1, "Bothered a little"),
+            ResponseOption(2, "Bothered a lot"),
+            ResponseOption(3, "Does not apply", 0),
+        ),
+    },
     threshold=10,
     max_score=30,
     scoring=ScoringSpec(

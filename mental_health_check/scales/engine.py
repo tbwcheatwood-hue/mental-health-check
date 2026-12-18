@@ -699,7 +699,7 @@ def score_with_engine(
         lines.append(
             f"Domain flags = {sum(1 for d in domain_results if d.positive)} elevated; total = {_format_number(total)} out of {_format_number(max_total)}."
         )
-        severity = _band_label_from_spec(instrument, scoring, total)
+        severity = _band_for(1 if any_elevated else 0, scoring.bands)
         return _make_result(
             instrument,
             clean_answers,

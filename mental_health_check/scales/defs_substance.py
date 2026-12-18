@@ -33,7 +33,7 @@ _AUDIT_C_Q1 = freq_options(
         "4 or more times a week",
     )
 )
-_AUDIT_C_Q2 = freq_options(("None", "1-2", "3-4", "5-6", "7 or more"))
+_AUDIT_C_Q2 = freq_options(("1 or 2", "3 or 4", "5 or 6", "7 to 9", "10 or more"))
 _AUDIT_C_Q3 = freq_options(
     ("Never", "Less than monthly", "Monthly", "Weekly", "Daily or almost daily")
 )
@@ -98,7 +98,7 @@ _AUDIT_TOP_Q = freq_options(
         "4 or more times a week",
     )
 )
-_AUDIT_Q2 = freq_options(("None", "1-2", "3-4", "5-6", "7 or more"))
+_AUDIT_Q2 = freq_options(("1 or 2", "3 or 4", "5 or 6", "7 to 9", "10 or more"))
 _AUDIT_Q3 = freq_options(
     ("Never", "Less than monthly", "Monthly", "Weekly", "Daily or almost daily")
 )
@@ -289,11 +289,20 @@ _CAGE_AID = make_instrument(
 )
 
 # ---------------------------------------------------------------- TAPS-1
+_TAPS1_FREQ = options_with_scores(
+    (
+        (0, "Never", 0),
+        (1, "Less than monthly", 1),
+        (2, "Monthly", 1),
+        (3, "Weekly", 1),
+        (4, "Daily or almost daily", 1),
+    )
+)
 _TAPS1_ITEMS = (
-    "In the past 12 months, have you used tobacco or nicotine products?",
-    "In the past 12 months, have you had 4 or more drinks containing alcohol in a day (5 or more for men)?",
-    "In the past 12 months, have you used a prescription drug in a way other than prescribed or because of how it made you feel?",
-    "In the past 12 months, have you used an illegal drug?",
+    "In the past 12 months, how often have you used any tobacco product (for example, cigarettes, e-cigarettes, cigars, pipes, or smokeless tobacco)?",
+    "In the past 12 months, how often have you had 4 or more drinks containing alcohol in one day? (5 or more for men; one standard drink is about one small glass of wine, one beer, or one single shot of liquor.)",
+    "In the past 12 months, how often have you used a prescription drug in a way other than prescribed or because of how it made you feel?",
+    "In the past 12 months, how often have you used an illegal drug (for example, marijuana, cocaine or crack, heroin, methamphetamine, hallucinogens, or ecstasy/MDMA)?",
 )
 _TAPS1_SOURCE = source_details(
     instrument_name="Tobacco, Alcohol, Prescription medication, and other Substance use screener – 1 (TAPS-1)",
@@ -305,8 +314,8 @@ _TAPS1_SOURCE = source_details(
     attribution="Developed by the National Institute on Drug Abuse (NIDA) and collaborators; TAPS-1 is a public-domain brief screen.",
     reuse_terms="Public domain U.S. Government instrument; free to reproduce and use without permission.",
     reuse_terms_source="NIDA TAPS Tool materials.",
-    scoring_note="Each yes answer is scored 1. Any yes answer is a positive brief screen (total 0-4) and should prompt further assessment.",
-    wording_note="Four past-12-month TAPS-1 yes/no questions covering tobacco, alcohol, prescription drugs, and illegal drugs.",
+    scoring_note="Each item has five past-12-month frequency choices: Never, Less than monthly, Monthly, Weekly, or Daily or almost daily. Never scores 0 and any use response scores 1. The total counts substance categories used, from 0 to 4; any use (1 or higher) is a positive brief screen.",
+    wording_note="Four past-12-month TAPS-1 frequency questions covering tobacco, alcohol, prescription drugs, and illegal drugs, with the official five frequency response choices.",
     license_status="Public domain (U.S. Government / NIDA)",
     recall_period="Past 12 months",
     authors="NIDA / McNeely et al.",
@@ -317,10 +326,10 @@ _TAPS1 = make_instrument(
     short_name="TAPS-1",
     title="Substance use screen (TAPS-1)",
     screen_name="Substance use screen",
-    home_description="Four yes/no questions about tobacco, alcohol, prescription drugs, and illegal drugs.",
-    question_stem="In the past 12 months, have you used any of the following substances?",
+    home_description="Four questions about past-year tobacco, alcohol, prescription drug, and illegal drug use.",
+    question_stem="In the past 12 months, how often have you used each of the following substances?",
     items=_TAPS1_ITEMS,
-    options=YES_NO,
+    options=_TAPS1_FREQ,
     threshold=1,
     max_score=4,
     source=_TAPS1_SOURCE,
@@ -329,7 +338,7 @@ _TAPS1 = make_instrument(
     keywords=("tobacco", "alcohol", "drugs", "substance", "taps", "nida", "brief"),
     estimated_minutes=1.0,
     brief_or_full="Brief",
-    threshold_explainer="Each yes answer scores 1 and each no answer scores 0. The total is 0 to 4. Any yes answer (1 or higher) is at or above the follow-up threshold. This screen does not diagnose a substance use disorder.",
+    threshold_explainer="Never scores 0 and any use response (Less than monthly through Daily or almost daily) scores 1. The total is 0 to 4. Any use (1 or higher) is at or above the follow-up threshold. This screen does not diagnose a substance use disorder.",
 )
 
 # ---------------------------------------------------------------- FTND
@@ -479,18 +488,25 @@ _DAST10 = make_instrument(
 )
 
 # ---------------------------------------------------------------- CUDIT-R
+_CUDIT_R_Q1 = freq_options(("Never", "Monthly or less", "2-4 times a month", "2-3 times a week", "4 or more times a week"))
+_CUDIT_R_Q2 = freq_options(("Less than 1", "1 or 2", "3 or 4", "5 or 6", "7 or more"))
+_CUDIT_R_LIKERT = freq_options(("Never", "Less than monthly", "Monthly", "Weekly", "Daily or almost daily"))
+_CUDIT_R_Q8 = options_with_scores(
+    (
+        (0, "Never", 0),
+        (2, "Yes, but not in the past 6 months", 2),
+        (4, "Yes, during the past 6 months", 4),
+    )
+)
 _CUDIT_R_ITEMS = (
     "How often do you use cannabis?",
     "How many hours were you 'stoned' on a typical day when you had been using cannabis?",
-    "How often were you unable to remember much of what you did the day before because of your cannabis use?",
-    "How often during the past 6 months have you found that you were not able to stop using cannabis once you had started?",
-    "How often during the past 6 months have you failed to do what was normally expected of you because of your cannabis use?",
-    "How often during the past 6 months have you had a problem with your memory or concentration after using cannabis?",
-    "How often during the past 6 months have you had a feeling of guilt or remorse after using cannabis?",
-    "How often during the past 6 months has a friend or relative or anyone else been concerned about your cannabis use or suggested you cut down?",
-)
-_CUDIT_R_OPTIONS = freq_options(
-    ("Never", "Monthly or less", "2-4 times a month", "2-3 times a week", "Daily or almost daily")
+    "How often during the past 6 months did you find that you were not able to stop using cannabis once you had started?",
+    "How often during the past 6 months did you fail to do what was normally expected from you because of using cannabis?",
+    "How often in the past 6 months have you devoted a great deal of your time to getting, using, or recovering from cannabis?",
+    "How often in the past 6 months have you had a problem with your memory or concentration after using cannabis?",
+    "How often do you use cannabis in situations that could be physically hazardous, such as driving, operating machinery, or caring for children?",
+    "Have you ever thought about cutting down, or stopping, your use of cannabis?",
 )
 _CUDIT_R_SOURCE = source_details(
     instrument_name="Cannabis Use Disorders Identification Test – Revised (CUDIT-R)",
@@ -502,10 +518,10 @@ _CUDIT_R_SOURCE = source_details(
     attribution="Developed by Adamson, Kay-Lambkin, Baker, and colleagues (2010).",
     reuse_terms="Free to reproduce for clinical and research use with attribution to the original authors.",
     reuse_terms_source="Adamson et al. 2010.",
-    scoring_note="Each item is scored 0-4; the total is 0-32. Scores of 8 or higher indicate hazardous use and 12 or higher indicate possible cannabis use disorder.",
-    wording_note="Eight standard CUDIT-R questions with 0-4 frequency anchors.",
+    scoring_note="Items 1-7 are scored 0-4 with their published item-specific anchors; item 8 is scored 0, 2, or 4. The total is 0-32. Scores of 8 or higher indicate hazardous use and 12 or higher indicate possible cannabis use disorder range.",
+    wording_note="Eight standard CUDIT-R questions with item-specific response anchors (frequency, hours, and the 0/2/4 cut-down item).",
     license_status="Free to reproduce with attribution",
-    recall_period="Past 6 months (item 1 past year)",
+    recall_period="Past 6 months (item 1 current use; item 8 lifetime with 6-month recency)",
     authors="Adamson, Kay-Lambkin, Baker, et al.",
     year="2010",
 )
@@ -515,9 +531,19 @@ _CUDIT_R = make_instrument(
     title="Cannabis screen (CUDIT-R)",
     screen_name="Cannabis screen",
     home_description="Eight questions about cannabis use and its effects over the past 6 months.",
-    question_stem="Please answer the following questions about your cannabis use.",
+    question_stem="Please answer the following questions about your cannabis use over the past 6 months.",
     items=_CUDIT_R_ITEMS,
-    options=_CUDIT_R_OPTIONS,
+    options=_CUDIT_R_Q1,
+    question_options={
+        1: _CUDIT_R_Q1,
+        2: _CUDIT_R_Q2,
+        3: _CUDIT_R_LIKERT,
+        4: _CUDIT_R_LIKERT,
+        5: _CUDIT_R_LIKERT,
+        6: _CUDIT_R_LIKERT,
+        7: _CUDIT_R_LIKERT,
+        8: _CUDIT_R_Q8,
+    },
     threshold=8,
     max_score=32,
     source=_CUDIT_R_SOURCE,
@@ -533,14 +559,14 @@ _CUDIT_R = make_instrument(
     keywords=("cannabis", "marijuana", "substance", "cudit", "brief"),
     estimated_minutes=1.5,
     brief_or_full="Brief",
-    threshold_explainer="Each answer is scored from 0 to 4 and added for a total from 0 to 32. A score of 8 or higher is at or above the follow-up threshold. This screen does not diagnose a cannabis use disorder.",
+    threshold_explainer="Items 1-7 are scored 0 to 4 and item 8 is scored 0, 2, or 4. The total is 0 to 32. A score of 8 or higher is at or above the follow-up threshold. This screen does not diagnose a cannabis use disorder.",
 )
 
 # ---------------------------------------------------------------- BBGS
 _BBGS_ITEMS = (
-    "Have you gone back to gambling to win back money you lost?",
-    "Have you felt guilty about the way you gamble or what happens when you gamble?",
-    "Has gambling caused you any financial problems?",
+    "During the past 12 months, have you become restless, irritable or anxious when trying to stop or cut down on gambling?",
+    "During the past 12 months, have you tried to keep your family or friends from knowing how much you gambled?",
+    "During the past 12 months did you have such financial trouble as a result of your gambling that you had to get help with living expenses from family, friends or welfare?",
 )
 _BBGS_SOURCE = source_details(
     instrument_name="Brief Biosocial Gambling Screen (BBGS)",

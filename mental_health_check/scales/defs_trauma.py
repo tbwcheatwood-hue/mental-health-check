@@ -270,8 +270,8 @@ _IESR = make_instrument(
         ),
         subscales=(
             SubscaleSpec("intrusion", "Intrusion", (1, 2, 3, 6, 9, 14, 16, 20), max_score=4, mean_items=True),
-            SubscaleSpec("avoidance", "Avoidance", (4, 5, 7, 8, 11, 12, 13, 17), max_score=4, mean_items=True),
-            SubscaleSpec("hyperarousal", "Hyperarousal", (10, 15, 18, 19, 21, 22), max_score=4, mean_items=True),
+            SubscaleSpec("avoidance", "Avoidance", (5, 7, 8, 11, 12, 13, 17, 22), max_score=4, mean_items=True),
+            SubscaleSpec("hyperarousal", "Hyperarousal", (4, 10, 15, 18, 19, 21), max_score=4, mean_items=True),
         ),
     ),
     keywords=("trauma", "ptsd", "intrusion", "avoidance", "hyperarousal", "stress"),
