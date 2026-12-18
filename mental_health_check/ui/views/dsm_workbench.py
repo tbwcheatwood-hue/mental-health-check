@@ -201,8 +201,12 @@ def render(app: Any, page: tk.Frame) -> None:
         except tk.TclError:
             pass
 
+    def end_drag(_event: tk.Event | None = None) -> None:
+        app._dsm_drag_start = None
+
     sash.bind("<ButtonPress-1>", start_drag)
     sash.bind("<B1-Motion>", drag_pane)
+    sash.bind("<ButtonRelease-1>", end_drag)
 
     search_shell = tk.Frame(left, bg=palette.surface, highlightthickness=1, highlightbackground=border)
     search_shell.pack(fill="x")
@@ -357,8 +361,11 @@ def render(app: Any, page: tk.Frame) -> None:
             app.open_disorder(oid)
             return "break"
 
+        row.configure(takefocus=1, highlightthickness=1, highlightbackground=bg, highlightcolor=palette.focus)
         for widget in (row, dot, name, code_label):
             widget.bind("<Button-1>", choose)
+        row.bind("<Return>", choose)
+        row.bind("<space>", choose)
         app.dsm_tree_rows = getattr(app, "dsm_tree_rows", {})
         app.dsm_tree_rows[disorder["id"]] = row
 
@@ -405,6 +412,9 @@ def render(app: Any, page: tk.Frame) -> None:
 
             for widget in (chapter_row, chevron, chapter_title, count_badge):
                 widget.bind("<Button-1>", toggle_chapter)
+            chapter_row.configure(takefocus=1, highlightthickness=1, highlightbackground=row_bg, highlightcolor=palette.focus)
+            chapter_row.bind("<Return>", toggle_chapter)
+            chapter_row.bind("<space>", toggle_chapter)
             if is_open:
                 for disorder in chapter_disorders:
                     make_disorder_row(tree_inner, disorder, indent=10)
