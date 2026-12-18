@@ -393,6 +393,63 @@ class VaultTests(unittest.TestCase):
         reopened.unlock(self.passphrase)
         self.assertEqual(reopened.notes(), "original note")
 
+    def test_unlock_tightens_loose_file_permissions(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        os.chmod(self.path, 0o644)
+        reopened = Vault(self.path)
+        reopened.unlock(self.passphrase)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_commit_rolls_back_when_change_raises(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        vault.set_notes("original")
+
+        def failing_change(payload: dict) -> None:
+            payload["notes"] = "half"
+            raise RuntimeError("boom")
+
+        with self.assertRaises(RuntimeError):
+            vault._commit(failing_change)
+        self.assertEqual(vault.notes(), "original")
+        reopened = Vault(self.path)
+        reopened.unlock(self.passphrase)
+        self.assertEqual(reopened.notes(), "original")
+
+    def test_trend_helpers_skip_malformed_records(self) -> None:
+        from mental_health_check.storage import (
+            all_trends,
+            latest_cross_cutting,
+            latest_whodas,
+            make_record,
+            score_series,
+        )
+
+        record = make_record(
+            kind="screening",
+            instrument_id="phq2",
+            score=3,
+            crisis_triggers=[1, "bad", True],
+            cross_cutting="not-a-mapping",
+            whodas=42,
+        )
+        self.assertEqual(record["crisis_triggers"], [1])
+        self.assertIsNone(record["cross_cutting"])
+        self.assertIsNone(record["whodas"])
+        malformed = [
+            "not-a-record",
+            {"instrument_id": "phq2", "score": True},
+            {"instrument_id": "phq2", "score": 4, "stressors": "bad"},
+            {"cross_cutting": "bad", "whodas": [1]},
+        ]
+        series = score_series(malformed, "phq2")
+        self.assertEqual([row["score"] for row in series], [4])
+        self.assertEqual(series[0]["stressors"], [])
+        self.assertIsNone(latest_cross_cutting(malformed))
+        self.assertIsNone(latest_whodas(malformed))
+        self.assertEqual(list(all_trends(malformed)), ["phq2"])
+
     def test_setters_keep_defensive_copies_of_nested_values(self) -> None:
         plan = {"warning_signs": ["a"], "supports": ["sister"]}
         store = EphemeralStore()

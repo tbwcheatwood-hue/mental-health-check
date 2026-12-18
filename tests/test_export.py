@@ -25,6 +25,7 @@ from mental_health_check.reports import (
     build_report_data,
     json_from_data,
     markdown_from_data,
+    preview_lines,
     render_report,
     write_report,
 )
@@ -374,6 +375,37 @@ class ReportWriteTests(unittest.TestCase):
         self.assertIn(b"\\)", pdf)
         self.assertIn(b"\\(", pdf)
         self.assertIn(b"Not a diagnosis", pdf)
+
+    def test_malformed_context_types_and_formats_do_not_crash(self) -> None:
+        data = build_report_data(
+            {
+                "cross_cutting": "bad",
+                "whodas": [1, 2],
+                "safety_plan": 42,
+                "screeners": "bad",
+                "dsm_entries": {"x": 1},
+                "generated_at": None,
+            }
+        )
+        self.assertIsNone(data["cross_cutting"])
+        self.assertIsNone(data["whodas"])
+        self.assertIsNone(data["safety_plan"])
+        for fmt in ("md", "markdown", "json", "pdf"):
+            self.assertTrue(render_report(data, fmt))
+        for bad_format in (None, 123, "", "exe"):
+            with self.assertRaises(ReportError):
+                render_report(data, bad_format)  # type: ignore[arg-type]
+        with self.assertRaises(ReportError):
+            preview_lines(data, None)  # type: ignore[arg-type]
+
+    def test_markdown_escapes_metadata_fields(self) -> None:
+        data = build_report_data({})
+        data["metadata"]["notice"] = "<b>bad</b>"
+        data["metadata"]["scope"] = "[link](http://evil)"
+        md = markdown_from_data(data)
+        self.assertNotIn("<b>bad</b>", md)
+        self.assertNotIn("[link](http://evil)", md)
+        self.assertIn("\\<b\\>bad\\</b\\>", md)
 
     def test_nul_path_is_rejected_without_side_effects(self) -> None:
         data = build_report_data({})

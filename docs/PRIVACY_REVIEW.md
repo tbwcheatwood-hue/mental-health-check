@@ -185,6 +185,17 @@ verify panic-wipe clearing.
   nearby negation or non-endorsement statements; `docs/SOURCES.md` retains
   "background context only" and "does not imply endorsement".
 
+## Post-overhaul hardening
+
+The 2026-12-18 audit re-checked malformed inputs in the owned storage, trend
+and export modules. Report building now treats non-mapping context sections as
+empty, Markdown metadata fields are escaped, and unsupported or non-string
+formats raise `ReportError` without side effects. Vault commits roll back when
+the mutation itself raises, and a successful unlock tightens an older vault
+file back to `0600`. Trend helpers skip malformed records and non-integer
+scores instead of raising while reading a corrupted local file. Tests in
+`test_export.py` and `test_storage_privacy.py` cover these paths.
+
 ## Residual risks and limitations
 
 - **Clipboard is OS-managed.** After an explicit copy, the result stays on the
