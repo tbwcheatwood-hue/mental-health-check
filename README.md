@@ -133,7 +133,7 @@ Mental Health Check includes 45 declarative screening instruments across 11 cate
 | --- | --- |
 | Quick Triage | PHQ-2 (2 items, ~1 min, Brief, threshold 3); GAD-2 (2 items, ~1 min, Brief, threshold 3); PHQ-4 (4 items, ~1 min, Brief, threshold 3); AUDIT-C (3 items, ~1 min, Brief, threshold 3) |
 | Depression | PHQ-8 (8 items, ~3 min, Full, threshold 10); PHQ-9 (10 items, ~4 min, Full, threshold 10); CES-D (20 items, ~5 min, Full, threshold 16); GDS-15 (15 items, ~2 min, Brief, threshold 5); QIDS-SR16 (16 items, ~8 min, Full, threshold 6); EPDS (10 items, ~3 min, Brief, threshold 10) |
-| Anxiety & Panic | GAD-7 (8 items, ~2 min, Full, threshold 10); PHQ-PD (12 items, ~2.5 min, Full, threshold 4); Mini-SPIN (3 items, ~1 min, Brief, threshold 6) |
+| Anxiety & Panic | GAD-7 (8 items, ~2 min, Full, threshold 10); PHQ-PD (15 items, ~2.5 min, Full, threshold 4); Mini-SPIN (3 items, ~1 min, Brief, threshold 6) |
 | Trauma & PTSD | PC-PTSD-5 (6 items, ~1.5 min, Brief, threshold 3); PCL-5 (20 items, ~5 min, Full, threshold 31); IES-R (22 items, ~5 min, Full, threshold 33) |
 | Bipolar | MDQ (15 items, ~4 min, Brief, threshold 1); ASRM (5 items, ~1.5 min, Brief, threshold 6) |
 | Substance Use | AUDIT (10 items, ~2 min, Full, threshold 8); CAGE (4 items, ~1 min, Brief, threshold 2); CAGE-AID (4 items, ~1 min, Brief, threshold 2); TAPS-1 (4 items, ~1 min, Brief, threshold 1); FTND (6 items, ~1.5 min, Brief, threshold 4); DAST-10 (10 items, ~1.5 min, Brief, threshold 3); CUDIT-R (8 items, ~1.5 min, Brief, threshold 8); BBGS (3 items, ~1 min, Brief, threshold 1) |
