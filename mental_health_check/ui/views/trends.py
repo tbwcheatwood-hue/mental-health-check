@@ -205,6 +205,7 @@ def render(app: Any, page: tk.Frame) -> None:
 def app_card(app: Any, parent: tk.Misc) -> tuple[tk.Frame, tk.Frame]:
     palette = app.palette
     card = tk.Frame(parent, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border, padx=16, pady=14)
+    tk.Frame(card, bg=getattr(palette, "specular_top", palette.border), height=1).pack(fill="x", pady=(0, 10))
     inner = tk.Frame(card, bg=palette.surface)
     inner.pack(fill="both", expand=True)
     return card, inner
@@ -214,6 +215,7 @@ def _info(app: Any, parent: tk.Misc, title: str, body: str, bg: str, *, key: str
     palette = app.palette
     frame = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=palette.border, padx=14, pady=10)
     frame.pack(fill="x", pady=(12, 0))
+    tk.Frame(frame, bg=palette.accent, width=28, height=2).pack(anchor="w", pady=(0, 6))
     _lbl(app, frame, title, font="h3", bg=bg).pack(fill="x")
     label = _lbl(app, frame, body, fg=palette.muted, bg=bg, wraplength=680)
     label.pack(fill="x", pady=(2, 0))

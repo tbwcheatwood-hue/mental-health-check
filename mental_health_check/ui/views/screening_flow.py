@@ -8,6 +8,22 @@ from typing import Any, Callable
 from ... import adaptive
 from ...instruments import CATEGORY_ORDER, categories, search_instruments
 from ..widgets.charts import draw_bar_chart, draw_radar_chart, draw_severity_gauge
+from . import screener_hub
+
+try:
+    from ..widgets import controls as _controls
+except ImportError:  # pragma: no cover
+    _controls = None
+
+try:
+    from ..icons import draw_icon as _shared_draw_icon
+except ImportError:  # pragma: no cover
+    _shared_draw_icon = None
+
+
+def _tok(palette: Any, name: str, fallback: str) -> str:
+    value = getattr(palette, name, None)
+    return str(value) if value else fallback
 
 
 def _label(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, **kwargs: Any) -> tk.Label:
@@ -20,8 +36,8 @@ def _label(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str 
     label = tk.Label(
         parent,
         text=text,
-        font=app.fonts[font],
-        fg=fg or app.palette.ink,
+        font=app.fonts.get(font, app.fonts["small"]),
+        fg=fg or _tok(app.palette, "text_primary", app.palette.ink),
         bg=bg,
         anchor="w",
         justify="left",
@@ -37,9 +53,10 @@ def _card(app: Any, parent: tk.Misc, padx: int = 18, pady: int = 16, bg: str | N
         parent,
         bg=card_bg,
         highlightthickness=1,
-        highlightbackground=palette.border,
-        highlightcolor=palette.border,
+        highlightbackground=_tok(palette, "border", palette.border),
+        highlightcolor=_tok(palette, "border_strong", palette.border_strong),
     )
+    tk.Frame(outer, bg=_tok(palette, "specular_top", palette.surface_alt), height=1).pack(fill="x")
     inner = tk.Frame(outer, bg=card_bg, padx=padx, pady=pady)
     inner.pack(fill="both", expand=True)
     return outer, inner
@@ -55,17 +72,29 @@ def _compact_button(
     key: str | None = None,
     padx: int = 14,
     pady: int = 8,
-) -> tk.Button:
+) -> Any:
+    if _controls is not None:
+        try:
+            button = _controls.make_button(
+                parent, app, text, command, kind=kind, key=key, compact=True
+            )
+            if key is not None:
+                app.buttons[key] = button
+            return button
+        except (AttributeError, TypeError, tk.TclError):
+            pass
     palette = app.palette
     if kind == "primary":
         bg, fg, active_bg, active_fg = palette.accent, palette.on_accent, palette.accent_hover, palette.on_accent
         border = palette.accent
     elif kind == "ghost":
-        bg, fg, active_bg, active_fg = palette.bg, palette.accent_dark, palette.accent_soft_light, palette.accent_dark
-        border = palette.bg
+        bg, fg = _tok(palette, "canvas", palette.bg), palette.accent_dark
+        active_bg, active_fg = palette.accent_soft_light, palette.accent_dark
+        border = bg
     else:
-        bg, fg, active_bg, active_fg = palette.surface, palette.ink, palette.accent_soft_light, palette.ink
-        border = palette.border_strong
+        bg, fg = _tok(palette, "surface_hover", palette.surface), palette.ink
+        active_bg, active_fg = palette.accent_soft_light, palette.ink
+        border = _tok(palette, "border_strong", palette.border_strong)
     button = tk.Button(
         parent,
         text=text,
@@ -96,185 +125,9 @@ def _compact_button(
 
 
 def render_screeners(app: Any, page: tk.Frame) -> None:
-    palette = app.palette
-    _label(app, page, "SCREENERS", font="overline", fg=palette.accent).pack(fill="x")
-    _label(app, page, "Choose a screener", font="display").pack(fill="x", pady=(6, 4))
-    intro = _label(
-        app,
-        page,
-        f"Browse {sum(len(items) for _name, items in categories())} validated screeners by category or search. "
-        "Stage 1 is a 13-domain cross-cutting check that can recommend screeners. "
-        "The cross-cutting check is not a diagnosis, and screens stay separate.",
-        fg=palette.muted,
-    )
-    intro.pack(fill="x")
-    app._responsive_wrap(intro, page, margin=40)
+    """Delegate to the redesigned hub while keeping this public view entrypoint."""
 
-    if app.has_partial_session():
-        card, inner = _card(app, page, bg=palette.accent_soft_light)
-        card.pack(fill="x", pady=(14, 0))
-        instrument = app.session.instrument
-        _label(app, inner, "In progress", font="h3").pack(fill="x")
-        _label(
-            app,
-            inner,
-            f"You have unfinished answers for {instrument.title if instrument else 'a screen'}.",
-            fg=palette.muted,
-        ).pack(fill="x", pady=(2, 8))
-        _compact_button(app, inner, "Resume where you left off", app.resume_current_screen, key="resume_screen").pack(anchor="w")
-
-    outer, inner = _card(app, page)
-    outer.pack(fill="x", pady=(16, 0))
-    _label(app, inner, "STAGE 1 · ABOUT 3 MINUTES", font="overline", fg=palette.accent).pack(fill="x")
-    _label(app, inner, "Review of Mental Systems", font="card_title").pack(fill="x", pady=(4, 4))
-    body = _label(
-        app,
-        inner,
-        "Two plain-language items for each of 13 domains: depression, anger, mania, anxiety, "
-        "somatic symptoms, suicidal ideation, psychosis, sleep, memory, repetitive thoughts "
-        "and behaviors, dissociation, personality functioning, and substance use. Elevated "
-        "domains suggest which validated screeners may help.",
-        fg=palette.muted,
-    )
-    body.pack(fill="x")
-    row = tk.Frame(inner, bg=palette.surface)
-    row.pack(fill="x", pady=(12, 0))
-    _compact_button(app, row, "Start cross-cutting check", app.start_cross_cutting, key="open_cross_cutting").pack(side="left")
-    _compact_button(app, row, "Daily functioning check", app.start_whodas, kind="secondary", key="open_whodas").pack(side="left", padx=(8, 0))
-    _compact_button(app, row, "Stressors", app.open_stressors, kind="secondary", key="open_stressors").pack(side="left", padx=(8, 0))
-    _compact_button(app, row, "Cultural context", app.open_cultural, kind="secondary", key="open_cultural").pack(side="left", padx=(8, 0))
-
-    if app.cc_result is not None:
-        summary = _card(app, page, bg=palette.accent_soft_light)
-        summary[0].pack(fill="x", pady=(12, 0))
-        _label(app, summary[1], "Last Stage 1 result", font="h3").pack(fill="x")
-        elevated = len(app.cc_result.elevated_domains)
-        rec = ", ".join(app.cc_result.recommended_screeners) or "none"
-        _label(
-            app,
-            summary[1],
-            f"{elevated} elevated domain(s). Recommended validated screeners: {rec}.",
-            fg=palette.muted,
-        ).pack(fill="x", pady=(2, 8))
-        _compact_button(app, summary[1], "View Stage 1 result", app.show_cc_result, kind="secondary", key="view_cc_result").pack(anchor="w")
-
-    _label(app, page, "VALIDATED SCREENERS", font="overline", fg=palette.accent).pack(fill="x", pady=(20, 4))
-
-    search_var = tk.StringVar(master=app.root, value=getattr(app, "screener_query", ""))
-    app.screener_search_var = search_var
-    search_row = tk.Frame(page, bg=palette.bg)
-    search_row.pack(fill="x", pady=(2, 8))
-    _label(app, search_row, "Search", font="small_bold", fg=palette.muted).pack(side="left", padx=(0, 8))
-    search_entry = tk.Entry(
-        search_row,
-        textvariable=search_var,
-        font=app.fonts["body"],
-        bg=palette.surface,
-        fg=palette.ink,
-        insertbackground=palette.ink,
-        relief="flat",
-        highlightthickness=2,
-        highlightbackground=palette.border,
-        highlightcolor=palette.focus,
-    )
-    search_entry.pack(side="left", fill="x", expand=True)
-    app.screener_search_entry = search_entry
-    _label(
-        app,
-        search_row,
-        "Try: sleep, alcohol, panic, bipolar, PTSD",
-        font="small",
-        fg=palette.muted,
-    ).pack(side="left", padx=(8, 0))
-
-    def on_search(*_args: Any) -> None:
-        app.screener_query = search_var.get()
-        app.screener_category = app.screener_category or "All"
-        app.screen = "screeners"
-        app._pending_focus = "screener_search"
-        app.render()
-
-    search_var.trace_add("write", on_search)
-
-    pills = tk.Frame(page, bg=palette.bg)
-    pills.pack(fill="x", pady=(0, 6))
-    category_options = ["All", *CATEGORY_ORDER]
-    for index, category_name in enumerate(category_options):
-        selected = (app.screener_category or "All") == category_name
-        slug = category_name.lower().replace(" & ", "_and_").replace(" ", "_")
-        _compact_button(
-            app,
-            pills,
-            category_name,
-            lambda name=category_name: setattr(app, "screener_category", name) or app.render(),
-            kind="primary" if selected else "secondary",
-            key=f"category_{slug}",
-            padx=9,
-            pady=5,
-        ).grid(row=index // 5, column=index % 5, sticky="ew", padx=(0, 6), pady=(0, 6))
-        pills.grid_columnconfigure(index % 5, weight=1, uniform="category_col")
-
-    query = search_var.get().strip()
-    matches = list(search_instruments(query))
-    active_category = app.screener_category or "All"
-    if query:
-        active_category = "All"
-    elif active_category != "All":
-        matches = [item for item in matches if item.category == active_category]
-
-    _label(
-        app,
-        page,
-        f"Showing {len(matches)} screener(s)"
-        + (f" · {active_category}" if active_category != "All" else "")
-        + (f" · matching “{query}”" if query else ""),
-        font="small_bold",
-        fg=palette.accent_dark,
-    ).pack(fill="x", pady=(2, 4))
-
-    if not matches:
-        empty = _label(
-            app,
-            page,
-            "No screeners match this search. Try a symptom word such as “sleep”, “panic”, or “alcohol”.",
-            fg=palette.muted,
-        )
-        empty.pack(fill="x", pady=(6, 10))
-    for instrument in matches:
-        card, inner = _card(app, page, padx=14, pady=10)
-        card.pack(fill="x", pady=(0, 8))
-        minutes = instrument.estimated_minutes
-        minutes_text = str(int(minutes)) if float(minutes).is_integer() else f"{minutes:g}"
-        row = tk.Frame(inner, bg=palette.surface)
-        row.pack(fill="x")
-        info = tk.Label(
-            row,
-            text=(
-                f"{instrument.title}  ·  {instrument.item_count} questions · "
-                f"~{minutes_text} min · {instrument.brief_or_full}\n"
-                f"{instrument.category} · {instrument.short_name} — {instrument.home_description}"
-            ),
-            font=app.fonts["small"],
-            fg=palette.ink,
-            bg=palette.surface,
-            anchor="w",
-            justify="left",
-            wraplength=560,
-        )
-        setattr(info, "_mh_wrap_bound", True)
-        info.pack(side="left", fill="x", expand=True)
-        _compact_button(
-            app,
-            row,
-            f"Start {instrument.screen_name.lower()}",
-            lambda instrument_id=instrument.id: app.start_screen(instrument_id),
-            key=f"start_{instrument.id}",
-            padx=10,
-            pady=6,
-        ).pack(side="right", padx=(8, 0))
-
-    _compact_button(app, page, "Back to overview", app.show_home, kind="ghost", key="back_to_home").pack(anchor="w", pady=(10, 0))
-
+    screener_hub.render_screeners(app, page)
 
 def _render_scale_items(
     app: Any,
@@ -495,6 +348,28 @@ def render_cross_cutting_result(app: Any, page: tk.Frame) -> None:
     chart.pack(fill="x", padx=10, pady=10)
     draw_bar_chart(chart, rows, palette, width=560, max_value=8)
     app.cc_chart = chart
+    domain_targets: list[str] = []
+    domain_data = {str(item.get("id")): item for item in adaptive.load_assessment_data().get("domains", [])}
+    for item in result.domains:
+        mapping = domain_data.get(item.id, {})
+        recommended = [str(sid) for sid in mapping.get("recommended_screeners", []) if sid]
+        domain_targets.append(recommended[0] if recommended else "")
+
+    def jump_from_chart(event: tk.Event) -> str:
+        try:
+            index = max(0, min(len(rows) - 1, int((int(event.y) - 4) // 30)))
+        except (TypeError, ValueError):
+            return ""
+        domain = result.domains[index]
+        target = domain_targets[index]
+        if domain.elevated and target:
+            app.start_screen(target)
+        elif domain.elevated:
+            app.open_screeners()
+        return "break"
+
+    chart.bind("<Button-1>", jump_from_chart)
+    chart.configure(cursor="hand2")
 
     legend = _label(
         app,

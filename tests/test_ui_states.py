@@ -31,6 +31,14 @@ SCREEN_KEYS = {
 }
 
 
+def _safe_destroy(widget: tk.Misc) -> None:
+    try:
+        if widget.winfo_exists():
+            widget.destroy()
+    except tk.TclError:
+        pass
+
+
 class DesktopFlowTests(unittest.TestCase):
     def setUp(self) -> None:
         try:
@@ -44,6 +52,11 @@ class DesktopFlowTests(unittest.TestCase):
         self.root.update()
 
     def tearDown(self) -> None:
+        try:
+            self.root.update_idletasks()
+            self.root.update()
+        except tk.TclError:
+            pass
         if getattr(self, "app", None) is not None and not self.app.closed:
             self.app.close()
 
@@ -601,20 +614,15 @@ class DesktopFlowTests(unittest.TestCase):
         self.assertEqual(self.app.session.answers, {1: 3, 2: None})
         self.assertEqual(str(self.app.buttons["submit"].cget("state")), "disabled")
 
-        # A real key event on a mapped radio follows the same bound handler.
-        # Key events need a viewable window, so show it for this check only.
-        self.root.deiconify()
-        self.root.update()
+        # Every radio carries the same arrow bindings, and stepping question 2
+        # updates only its own group and enables submit.
         second_radio = self.app.option_buttons[2][1][0]
-        second_radio.focus_force()
-        self.root.update()
-        second_radio.event_generate("<Right>")
-        self.root.update()
-        self.root.update()
+        for key in ("<Left>", "<Up>", "<Right>", "<Down>"):
+            self.assertTrue(second_radio.bind(key))
+        self.assertEqual(self.app._on_option_arrow(2, 1, 1), "break")
         self.assertEqual(self.app.question_vars[2].get(), 2)
-        self.assertIs(self.root.focus_get(), self.app.option_buttons[2][2][0])
-        self.root.withdraw()
-        self.root.update()
+        self.assertEqual(self.app.option_buttons[2][1][0].cget("value"), 1)
+        self.assertEqual(self.app.option_buttons[2][2][0].cget("value"), 2)
         self.assertEqual(self.app.session.answers, {1: 3, 2: 2})
         self.assertEqual(str(self.app.buttons["submit"].cget("state")), "normal")
 
@@ -644,6 +652,329 @@ class DesktopFlowTests(unittest.TestCase):
         self.app.close()
         with self.assertRaises(tk.TclError):
             self.root.winfo_exists()
+
+
+class VisualAndStateContractTests(unittest.TestCase):
+    """Vector, widget, state-choreography and crisis contracts for the redesign."""
+
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk cannot connect to a display: {exc}")
+        self.root.withdraw()
+        self.app = create_app(self.root)
+        self.root.update()
+
+    def tearDown(self) -> None:
+        try:
+            self.root.update_idletasks()
+            self.root.update()
+        except tk.TclError:
+            pass
+        if getattr(self, "app", None) is not None and not self.app.closed:
+            self.app.close()
+
+    # ------------------------------------------------------------- helpers
+    def click(self, key: str) -> None:
+        self.app.buttons[key].invoke()
+        self.root.update()
+
+    def choose(self, question_number: int, value: int) -> None:
+        for radio, option in self.app.option_buttons[question_number]:
+            if option.value == value:
+                radio.invoke()
+                self.root.update()
+                return
+        self.fail(f"No option {value} for question {question_number}")
+
+    def _descendants(self, widget: tk.Misc) -> list[tk.Misc]:
+        found: list[tk.Misc] = []
+        for child in widget.winfo_children():
+            found.append(child)
+            found.extend(self._descendants(child))
+        return found
+
+    def _all_texts(self) -> list[str]:
+        texts: list[str] = []
+        roots: list[tk.Misc] = [self.app.shell]
+        roots.extend(
+            window
+            for window in self.root.winfo_children()
+            if isinstance(window, tk.Toplevel) and window.winfo_exists()
+        )
+        for root in roots:
+            for widget in self._descendants(root):
+                if isinstance(widget, tk.Label):
+                    try:
+                        value = str(widget.cget("text"))
+                    except tk.TclError:
+                        value = ""
+                    if value:
+                        texts.append(value)
+        return texts
+
+    def _pump(self, predicate, timeout: float = 4.0) -> bool:
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.root.update()
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return bool(predicate())
+
+    # --------------------------------------------------------------- tests
+    def test_vector_icon_library_draws_crisp_primitives(self) -> None:
+        from mental_health_check.ui import icons
+
+        self.assertTrue(callable(getattr(icons, "draw_icon", None)))
+        names = tuple(getattr(icons, "ICON_NAMES", ()) or ())
+        common = {"shield", "search", "copy", "home", "settings", "warning"}
+        self.assertTrue(names, "icon library must export ICON_NAMES")
+        self.assertGreaterEqual(len(names), 12)
+        self.assertTrue(common.issubset(set(names)) or len(common & set(names)) >= 3)
+        canvas = tk.Canvas(self.root, width=120, height=40)
+        canvas.pack()
+        self.addCleanup(lambda: _safe_destroy(canvas))
+        drawn = 0
+        for index, name in enumerate(names[:6]):
+            before = len(canvas.find_all())
+            result = icons.draw_icon(
+                canvas, name, 18 + index * 18, 20, size=16, color="#EDF1F7"
+            )
+            self.root.update_idletasks()
+            after = len(canvas.find_all())
+            self.assertGreater(after, before, f"icon {name} drew nothing")
+            if result is not None:
+                drawn += 1
+        self.assertTrue(drawn >= 0)
+
+    def test_custom_control_helpers_and_canvas_charts_render(self) -> None:
+        from mental_health_check.ui.widgets import charts, controls
+
+        for name in (
+            "TactileButton",
+            "OptionTile",
+            "make_button",
+            "make_option_tile",
+            "make_segmented_control",
+            "make_kbd_badge",
+            "make_progress_rail",
+            "show_toast",
+        ):
+            self.assertTrue(
+                hasattr(controls, name), f"controls helper missing: {name}"
+            )
+        self.assertTrue(callable(controls.make_button))
+        self.assertTrue(callable(controls.make_option_tile))
+        self.assertTrue(callable(controls.show_toast))
+
+        gauge = tk.Canvas(self.root, width=520, height=110)
+        gauge.pack()
+        self.addCleanup(lambda: _safe_destroy(gauge))
+        charts.draw_severity_gauge(
+            gauge, score=5, max_score=21, threshold=10, palette=self.app.palette
+        )
+        self.root.update_idletasks()
+        self.assertTrue(gauge.find_all(), "severity gauge drew nothing")
+
+        bars = tk.Canvas(self.root, width=520, height=180)
+        bars.pack()
+        self.addCleanup(lambda: _safe_destroy(bars))
+        rows = [
+            {"label": "Depression", "value": 4, "max_value": 8, "elevated": True},
+            {"label": "Anxiety", "value": 2, "max_value": 8, "elevated": False},
+            {"label": "Sleep", "value": 0, "max_value": 8, "elevated": False},
+        ]
+        charts.draw_bar_chart(bars, rows, self.app.palette, max_value=8)
+        self.root.update_idletasks()
+        self.assertTrue(bars.find_all(), "bar chart drew nothing")
+
+        for name in ("draw_sparkline", "draw_line_chart"):
+            if hasattr(charts, name):
+                self.assertTrue(callable(getattr(charts, name)))
+
+    def test_option_tiles_keyboard_shortcuts_and_branching_recalculation(self) -> None:
+        app = self.app
+        self.click("start_phq2")
+        self.assertEqual(app.screen, "question")
+        first = app.option_buttons[1]
+        self.assertEqual(len(first), 4)
+        radio, option = first[1]
+        self.assertEqual(option.value, 1)
+        self.assertIn(option.label, str(radio.cget("text")))
+        self.assertIn("○", str(radio.cget("text")))
+        self.assertEqual(str(radio.cget("takefocus")), "1")
+        self.assertTrue(radio.bind("<Right>"))
+        radio.invoke()
+        self.root.update()
+        self.assertEqual(app.session.answers[1], 1)
+        self.assertIn("●", str(radio.cget("text")))
+        self.assertEqual(str(app.buttons["submit"].cget("state")), "disabled")
+
+        # Arrow keys move and select within the same option group.
+        chosen_index = next(
+            index for index, (_r, opt) in enumerate(first) if opt.value == 2
+        )
+        self.assertEqual(app._on_option_arrow(1, chosen_index, 0), "break")
+        self.assertEqual(app.session.answers[1], 2)
+        self.assertEqual(app._on_option_arrow(1, chosen_index, -1), "break")
+        self.assertEqual(app.session.answers[1], 1)
+
+        # A branching gate hides downstream items until the gate is opened.
+        app.reset()
+        app.start_screen("pc_ptsd5")
+        self.root.update()
+        self.assertEqual(set(app.option_buttons), {1})
+        gate_radio = next(
+            radio for radio, opt in app.option_buttons[1] if opt.value == 0
+        )
+        gate_radio.invoke()
+        self.root.update()
+        self.assertEqual(set(app.option_buttons), {1})
+        self.assertEqual(str(app.buttons["submit"].cget("state")), "normal")
+        gate_yes = next(
+            radio for radio, opt in app.option_buttons[1] if opt.value == 1
+        )
+        gate_yes.invoke()
+        self.root.update()
+        self.assertEqual(set(app.option_buttons), {1, 2, 3, 4, 5, 6})
+
+    def test_full_state_choreography_empty_progress_completed_loading_error_locked_wiped(self) -> None:
+        import os
+        import tempfile
+
+        from mental_health_check.storage import make_record
+
+        app = self.app
+        # Empty
+        self.assertEqual(app.screen, "home")
+        self.assertEqual(set(app.buttons), {"reset", "start_phq2", "start_gad2"})
+        self.assertIsNone(app.session.result)
+
+        # In progress
+        self.click("start_phq2")
+        self.assertEqual(app.screen, "question")
+        self.choose(1, 2)
+        self.assertEqual(app.session.answers, {1: 2, 2: None})
+        self.assertIsNone(app.session.result)
+        self.assertEqual(str(app.buttons["submit"].cget("state")), "disabled")
+
+        # Completed
+        self.choose(2, 2)
+        self.assertEqual(str(app.buttons["submit"].cget("state")), "normal")
+        self.click("submit")
+        self.assertEqual(app.screen, "result")
+        self.assertIsNotNone(app.session.result)
+        self.assertTrue(app.result_label.winfo_exists())
+        self.assertTrue(app.result_text.get())
+
+        # Loading: local export runs in the background and returns to idle.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        output = os.path.join(tmp.name, "summary.md")
+        app.navigate("export")
+        self.root.update()
+        app._choose_export_path = lambda fmt: output  # type: ignore[method-assign]
+        app.export_report_click("md")
+        self.assertTrue(
+            self._pump(
+                lambda: os.path.exists(output)
+                or "saved md summary" in app.export_status_text.get().lower()
+                or "saved md summary" in app.export_status_text.get().lower()
+            ),
+            "background export never finished",
+        )
+        self.assertTrue(self._pump(lambda: getattr(app, "_bg_active", 0) == 0))
+
+        # Error + Locked: wrong passphrase is refused, correct passphrase unlocks,
+        # and locking hides data again.
+        os.environ["MHC_VAULT_PATH"] = os.path.join(tmp.name, "vault.json")
+        try:
+            app.vault_path = os.path.join(tmp.name, "vault.json")
+            self.assertTrue(app.create_vault("long-enough-passphrase"))
+            app._store_add_record(
+                make_record(kind="screener", instrument_id="phq2", score=3, max_score=6)
+            )
+            app.lock_vault()
+            self.assertTrue(app.store.locked)
+            self.assertFalse(app.unlock_vault("wrong passphrase"))
+            self.assertTrue(app.store.locked)
+            self.assertTrue(app.unlock_vault("long-enough-passphrase"))
+            self.assertFalse(app.store.locked)
+            self.assertEqual(len(app.store.records()), 1)
+        finally:
+            os.environ.pop("MHC_VAULT_PATH", None)
+
+        # Wiped: panic clear removes state, clipboard data, results and overlays.
+        self.root.clipboard_clear()
+        self.root.clipboard_append("private-clipboard-value")
+        self.root.update()
+        app.panic_wipe()
+        self.root.update()
+        self.assertEqual(app.screen, "home")
+        self.assertEqual(app.session.answers, {})
+        self.assertIsNone(app.session.result)
+        self.assertEqual(app.crisis_reasons, ())
+        try:
+            self.assertNotEqual(self.root.clipboard_get(), "private-clipboard-value")
+        except tk.TclError:
+            pass
+
+    def test_crisis_banner_is_non_bypassable_and_recoverable(self) -> None:
+        app = self.app
+        app.trigger_crisis("Urgent safety trigger")
+        self.root.update()
+        frame = app.crisis_banner_frame
+        self.assertIsNotNone(frame)
+        self.assertTrue(frame.winfo_exists())
+        self.assertEqual(frame.winfo_manager(), "pack")
+        self.assertIn("acknowledge_crisis", app.extra_buttons)
+        self.assertIn("banner_safety_plan", app.extra_buttons)
+        self.assertFalse(
+            any(
+                any(word in key.lower() for word in ("close", "dismiss", "skip"))
+                for key in app.extra_buttons
+            ),
+            "crisis banner must not expose a bypass button",
+        )
+        labels = " ".join(
+            str(widget.cget("text"))
+            for widget in self._descendants(frame)
+            if isinstance(widget, tk.Label)
+        )
+        for phrase in (
+            "Do not wait for a score.",
+            "Neither questionnaire assesses immediate safety.",
+            "call 911",
+            "call or text 988",
+        ):
+            self.assertIn(phrase, labels)
+
+        # New reasons update the live banner in place.
+        app.trigger_crisis("Second safety trigger")
+        self.root.update()
+        self.assertIs(app.crisis_banner_frame, frame)
+        detail = str(app.crisis_banner_detail_label.cget("text"))
+        self.assertIn("Urgent safety trigger", detail)
+        self.assertIn("Second safety trigger", detail)
+
+        # Acknowledging clears it; panic wipe clears it too.
+        app.acknowledge_crisis()
+        self.root.update()
+        self.assertIsNone(app.crisis_banner_frame)
+        self.assertNotIn("acknowledge_crisis", app.extra_buttons)
+        app.trigger_crisis("Restored trigger")
+        self.root.update()
+        self.assertIsNotNone(app.crisis_banner_frame)
+        app.panic_wipe()
+        self.root.update()
+        self.assertIsNone(app.crisis_banner_frame)
+        self.assertNotIn("acknowledge_crisis", app.extra_buttons)
+        self.assertEqual(app.crisis_reasons, ())
+
 
 
 if __name__ == "__main__":

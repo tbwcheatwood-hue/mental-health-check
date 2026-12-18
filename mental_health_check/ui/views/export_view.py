@@ -71,7 +71,7 @@ def render(app: Any, page: tk.Frame) -> None:
             for d in cross.get("domains") or []
         ]
         chart = tk.Canvas(page, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border)
-        chart.pack(fill="x", pady=(0, 8))
+        chart.pack(fill="x", pady=(0, 10))
         draw_bar_chart(chart, rows, palette, width=560, max_value=8)
         app.export_chart = chart
 
@@ -79,6 +79,7 @@ def render(app: Any, page: tk.Frame) -> None:
     preview_label.pack(fill="x", pady=(4, 4))
     wrap = tk.Frame(page, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border)
     wrap.pack(fill="both", expand=True)
+    tk.Frame(wrap, bg=getattr(palette, "specular_top", palette.border), height=1).pack(fill="x")
     app.export_preview = tk.Text(
         wrap,
         height=18,

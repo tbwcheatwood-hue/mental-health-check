@@ -83,6 +83,7 @@ def render(app: Any, page: tk.Frame) -> None:
 
     card = tk.Frame(page, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border, padx=16, pady=14)
     card.pack(fill="x", pady=(12, 0))
+    tk.Frame(card, bg=getattr(palette, "specular_top", palette.border), height=1).pack(fill="x", pady=(0, 10))
     _lbl(app, card, "Personal Safety Plan (local, optional)", font="h3", bg=palette.surface).pack(fill="x")
     intro = _lbl(
         app,

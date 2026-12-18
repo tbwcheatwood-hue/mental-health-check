@@ -10,6 +10,48 @@ from ... import dsm
 from ..widgets.cards import make_badge, make_pill
 from ..widgets.chips import criterion_chip_colors, status_label
 
+try:
+    from ..widgets import controls as _controls
+except ImportError:  # pragma: no cover
+    _controls = None
+
+try:
+    from ..icons import draw_icon as _shared_draw_icon
+except ImportError:  # pragma: no cover
+    _shared_draw_icon = None
+
+
+def _tok(palette: Any, name: str, fallback: str) -> str:
+    value = getattr(palette, name, None)
+    return str(value) if value else fallback
+
+
+def _toast(app: Any, message: str) -> None:
+    for attr in ("show_toast", "push_toast", "toast"):
+        method = getattr(app, attr, None)
+        if callable(method):
+            try:
+                method(message)
+                return
+            except (TypeError, tk.TclError):
+                pass
+    if _controls is not None:
+        try:
+            _controls.show_toast(app, message)
+            return
+        except (AttributeError, TypeError, tk.TclError):
+            pass
+
+
+def _draw_icon_widget(canvas: tk.Canvas, name: str, x: int, y: int, size: int, color: str) -> None:
+    if _shared_draw_icon is not None:
+        try:
+            _shared_draw_icon(canvas, name, x, y, size=size, color=color)
+            return
+        except tk.TclError:
+            pass
+    canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="")
+
 TABS = (
     ("criteria", "Criteria Checklist"),
     ("specifiers", "Subtypes & Specifiers"),
@@ -41,7 +83,7 @@ def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | 
     return tk.Label(
         parent,
         text=text,
-        font=app.fonts[font],
+        font=app.fonts.get(font, app.fonts["small"]),
         fg=fg or palette.ink,
         bg=bg,
         anchor="w",
@@ -50,17 +92,27 @@ def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | 
     )
 
 
-def _btn(app: Any, parent: tk.Misc, text: str, command: Any, *, key: str | None = None, kind: str = "secondary") -> tk.Button:
+def _btn(app: Any, parent: tk.Misc, text: str, command: Any, *, key: str | None = None, kind: str = "secondary") -> Any:
+    if _controls is not None:
+        try:
+            button = _controls.make_button(parent, app, text, command, kind=kind, key=key, compact=True)
+            if key:
+                app.buttons[key] = button
+            return button
+        except (AttributeError, TypeError, tk.TclError):
+            pass
     palette = app.palette
     if kind == "primary":
         bg, fg, abg, afg = palette.accent, palette.on_accent, palette.accent_hover, palette.on_accent
         border = palette.accent
     elif kind == "ghost":
-        bg, fg, abg, afg = palette.bg, palette.accent_dark, palette.accent_soft_light, palette.accent_dark
-        border = palette.bg
+        bg, fg = _tok(palette, "canvas", palette.bg), palette.accent_dark
+        abg, afg = palette.accent_soft_light, palette.accent_dark
+        border = bg
     else:
-        bg, fg, abg, afg = palette.surface, palette.ink, palette.accent_soft_light, palette.ink
-        border = palette.border_strong
+        bg, fg = _tok(palette, "surface_hover", palette.surface), palette.ink
+        abg, afg = palette.accent_soft_light, palette.ink
+        border = _tok(palette, "border_strong", palette.border_strong)
     button = tk.Button(
         parent,
         text=text,
@@ -91,8 +143,17 @@ def _btn(app: Any, parent: tk.Misc, text: str, command: Any, *, key: str | None 
 
 def render(app: Any, page: tk.Frame) -> None:
     palette = app.palette
-    _lbl(app, page, "DSM-5-TR DIAGNOSTICS · STRUCTURED CLINICAL REFERENCE & EVALUATION PREP", font="overline", fg=palette.accent, bg=palette.bg).pack(fill="x")
-    _lbl(app, page, "Diagnostics Workbench", font="page_title", bg=palette.bg).pack(fill="x", pady=(3, 2))
+    canvas_bg = _tok(palette, "canvas", palette.bg)
+    border = _tok(palette, "border", palette.border)
+    surface_alt = _tok(palette, "surface_alt", palette.surface_alt)
+    top = tk.Frame(page, bg=canvas_bg)
+    top.pack(fill="x")
+    title_box = tk.Frame(top, bg=canvas_bg)
+    title_box.pack(side="left", fill="x", expand=True)
+    _lbl(app, title_box, "DSM-5-TR DIAGNOSTICS  ·  STRUCTURED CLINICAL REFERENCE & EVALUATION PREP", font="overline", fg=palette.accent, bg=canvas_bg).pack(fill="x")
+    _lbl(app, title_box, "Diagnostics Workbench", font="page_title", bg=canvas_bg).pack(fill="x", pady=(3, 2))
+    collapse_label = "Show chapters" if getattr(app, "_dsm_sidebar_collapsed", False) else "Hide chapters"
+    _btn(app, top, collapse_label, lambda: _toggle_sidebar(app), key="dsm_toggle_sidebar", kind="ghost").pack(side="right", anchor="ne", padx=(8, 0))
     notice = _lbl(
         app,
         page,
@@ -101,26 +162,55 @@ def render(app: Any, page: tk.Frame) -> None:
         "diagnosis requires clinical training and full history. Schemas are original "
         "summaries, not copied manual text.",
         font="small",
-        fg=palette.muted,
-        bg=palette.bg,
+        fg=_tok(palette, "text_secondary", palette.muted),
+        bg=canvas_bg,
         wraplength=760,
     )
     notice.pack(fill="x", pady=(0, 8))
     app._responsive_wrap(notice, page, margin=40)
 
-    split = tk.Frame(page, bg=palette.bg)
+    split = tk.Frame(page, bg=canvas_bg)
     split.pack(fill="both", expand=True)
-    split.grid_columnconfigure(1, weight=1)
+    split.grid_columnconfigure(2, weight=1)
     split.grid_rowconfigure(0, weight=1)
 
-    # ------------------------------------------------------------ left pane
-    left = tk.Frame(split, bg=palette.surface_alt, width=292, padx=10, pady=10)
-    left.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
+    collapsed = bool(getattr(app, "_dsm_sidebar_collapsed", False))
+    left = tk.Frame(split, bg=surface_alt, width=300, padx=12, pady=12)
+    left.grid(row=0, column=0, sticky="nsw", padx=(0, 0))
     left.grid_propagate(False)
     app.workbench_left = left
+    app.dsm_left_pane = left
+    sash = tk.Frame(split, bg=border, width=7, cursor="sb_h_double_arrow")
+    sash.grid(row=0, column=1, sticky="ns", padx=(4, 8))
+    app.dsm_pane_sash = sash
+    if collapsed:
+        left.grid_remove()
+        sash.grid_remove()
 
-    search_row = tk.Frame(left, bg=palette.surface_alt)
-    search_row.pack(fill="x")
+    def start_drag(event: tk.Event) -> None:
+        app._dsm_drag_start = (int(event.x_root), int(left.winfo_width()))
+
+    def drag_pane(event: tk.Event) -> None:
+        start = getattr(app, "_dsm_drag_start", None)
+        if not start:
+            return
+        delta = int(event.x_root) - start[0]
+        width = max(236, min(440, start[1] + delta))
+        try:
+            left.configure(width=width)
+        except tk.TclError:
+            pass
+
+    sash.bind("<ButtonPress-1>", start_drag)
+    sash.bind("<B1-Motion>", drag_pane)
+
+    search_shell = tk.Frame(left, bg=palette.surface, highlightthickness=1, highlightbackground=border)
+    search_shell.pack(fill="x")
+    search_row = tk.Frame(search_shell, bg=palette.surface)
+    search_row.pack(fill="x", padx=8, pady=6)
+    search_icon = tk.Canvas(search_row, width=20, height=18, bg=palette.surface, highlightthickness=0)
+    search_icon.pack(side="left", padx=(0, 4))
+    _draw_icon_widget(search_icon, "search", 10, 9, 14, palette.muted)
     query_var = tk.StringVar(master=app.root, value=app.dsm_query)
     app.dsm_query_var = query_var
     entry = tk.Entry(
@@ -128,21 +218,20 @@ def render(app: Any, page: tk.Frame) -> None:
         textvariable=query_var,
         font=app.fonts["body"],
         bg=palette.surface,
-        fg=palette.ink,
-        insertbackground=palette.ink,
+        fg=_tok(palette, "text_primary", palette.ink),
+        insertbackground=_tok(palette, "text_primary", palette.ink),
         relief="flat",
-        highlightthickness=2,
-        highlightbackground=palette.border,
-        highlightcolor=palette.focus,
+        highlightthickness=0,
+        borderwidth=0,
     )
     entry.pack(side="left", fill="x", expand=True)
     entry.bind("<Return>", lambda _e: app.set_dsm_query(query_var.get()) or "break")
     entry.bind("<FocusOut>", lambda _e: app.capture_dsm_query())
     app.dsm_search_entry = entry
-    _btn(app, search_row, "Find", lambda: app.set_dsm_query(query_var.get()), key="dsm_search").pack(side="left", padx=(6, 0))
-    _lbl(app, left, "Search name, ICD-10-CM code, symptom keyword, chapter or age.", font="small", fg=palette.muted, bg=palette.surface_alt, wraplength=270).pack(fill="x", pady=(4, 6))
+    _btn(app, search_row, "Find", lambda: app.set_dsm_query(query_var.get()), key="dsm_search").pack(side="left", padx=(5, 0))
+    _lbl(app, left, "Search name, ICD-10-CM code, symptom keyword, chapter or age.", font="small", fg=_tok(palette, "text_muted", palette.muted), bg=surface_alt, wraplength=272).pack(fill="x", pady=(4, 6))
 
-    chips = tk.Frame(left, bg=palette.surface_alt)
+    chips = tk.Frame(left, bg=surface_alt)
     chips.pack(fill="x")
     app.dsm_filter_vars = {}
     for index, (chip_id, label) in enumerate(FLAG_CHIPS):
@@ -154,11 +243,11 @@ def render(app: Any, page: tk.Frame) -> None:
             variable=var,
             command=lambda cid=chip_id, v=var: app.toggle_dsm_filter(cid, bool(v.get())),
             font=app.fonts["small"],
-            fg=palette.ink,
-            bg=palette.surface_alt,
-            activebackground=palette.surface_alt,
+            fg=_tok(palette, "text_secondary", palette.muted),
+            bg=surface_alt,
+            activebackground=surface_alt,
             activeforeground=palette.ink,
-            selectcolor=palette.surface,
+            selectcolor=palette.accent_soft_selected,
             anchor="w",
             highlightthickness=0,
             padx=2,
@@ -166,77 +255,159 @@ def render(app: Any, page: tk.Frame) -> None:
         )
         cb.grid(row=index // 2, column=index % 2, sticky="w")
 
-    age_row = tk.Frame(left, bg=palette.surface_alt)
+    age_row = tk.Frame(left, bg=surface_alt)
     age_row.pack(fill="x", pady=(8, 4))
-    _lbl(app, age_row, "Age group", font="small", fg=palette.muted, bg=palette.surface_alt).pack(side="left")
+    _lbl(app, age_row, "Age group", font="small", fg=_tok(palette, "text_muted", palette.muted), bg=surface_alt).pack(side="left")
     age_var = tk.StringVar(master=app.root, value=app.dsm_age_filter or "All ages")
     app.dsm_age_filter_var = age_var
     age_box = ttk.Combobox(
         age_row,
         textvariable=age_var,
         state="readonly",
-        width=16,
+        width=14,
         values=("All ages",) + dsm.AGE_GROUPS,
         font=app.fonts["small"],
     )
     age_box.pack(side="right")
     age_box.bind("<<ComboboxSelected>>", lambda _e: app.set_dsm_age_filter(age_var.get()))
 
-    count_text = f"{len(app.filtered_dsm_disorders())} of {len(dsm.load_schema_bundle().disorders)} entries · 22 chapters"
-    _lbl(app, left, count_text, font="small", fg=palette.muted, bg=palette.surface_alt).pack(fill="x", pady=(2, 6))
-
-    tree_wrap = tk.Frame(left, bg=palette.surface)
-    tree_wrap.pack(fill="both", expand=True)
-    tree = ttk.Treeview(tree_wrap, show="tree", selectmode="browse", height=18)
-    tree.pack(fill="both", expand=True)
-    app.dsm_tree = tree
     matches = app.filtered_dsm_disorders()
+    count_text = f"{len(matches)} of {len(dsm.load_schema_bundle().disorders)} entries  ·  22 chapters"
+    _lbl(app, left, count_text, font="mono_small", fg=_tok(palette, "text_muted", palette.muted), bg=surface_alt).pack(fill="x", pady=(2, 6))
+
+    tree_wrap = tk.Frame(left, bg=palette.surface, highlightthickness=1, highlightbackground=border)
+    tree_wrap.pack(fill="both", expand=True)
+    tree_canvas = tk.Canvas(tree_wrap, bg=palette.surface, highlightthickness=0, width=260, bd=0)
+    tree_scroll = tk.Scrollbar(tree_wrap, orient="vertical", command=tree_canvas.yview, width=8)
+    tree_canvas.configure(yscrollcommand=tree_scroll.set)
+    tree_scroll.pack(side="right", fill="y")
+    tree_canvas.pack(side="left", fill="both", expand=True)
+    tree_inner = tk.Frame(tree_canvas, bg=palette.surface)
+    tree_window = tree_canvas.create_window((0, 0), window=tree_inner, anchor="nw")
+    app.dsm_tree = tree_canvas
+    app.dsm_tree_inner = tree_inner
+
+    def sync_tree_scroll(_event: Any = None) -> None:
+        try:
+            tree_canvas.configure(scrollregion=tree_canvas.bbox("all"))
+            tree_canvas.itemconfigure(tree_window, width=tree_canvas.winfo_width())
+        except tk.TclError:
+            pass
+
+    tree_inner.bind("<Configure>", sync_tree_scroll)
+    tree_canvas.bind("<Configure>", sync_tree_scroll)
+
+    def wheel(event: tk.Event) -> str:
+        delta = -1 if int(getattr(event, "delta", 0) or 0) > 0 else 1
+        try:
+            tree_canvas.yview_scroll(delta * 3, "units")
+        except tk.TclError:
+            pass
+        return "break"
+
+    tree_canvas.bind("<Enter>", lambda _e: tree_canvas.bind_all("<MouseWheel>", wheel))
+    tree_canvas.bind("<Leave>", lambda _e: tree_canvas.unbind_all("<MouseWheel>"))
+
+    def row_hover(widgets: list[tk.Widget], base: str, hover: str) -> None:
+        def enter(_event: Any) -> None:
+            for w in widgets:
+                try:
+                    w.configure(bg=hover)
+                except tk.TclError:
+                    pass
+
+        def leave(_event: Any) -> None:
+            for w in widgets:
+                try:
+                    w.configure(bg=base)
+                except tk.TclError:
+                    pass
+
+        for widget in widgets:
+            widget.bind("<Enter>", enter, add="+")
+            widget.bind("<Leave>", leave, add="+")
+
+    def make_disorder_row(parent: tk.Frame, disorder: dict[str, Any], *, indent: int = 0) -> None:
+        selected = app.dsm_selected == disorder["id"]
+        bg = _tok(palette, "accent_tint", palette.accent_soft_light) if selected else palette.surface
+        hover = _tok(palette, "surface_hover", palette.surface_alt)
+        row = tk.Frame(parent, bg=bg, padx=6 + indent, pady=5, cursor="hand2")
+        row.pack(fill="x", pady=(0, 1))
+        dot = tk.Canvas(row, width=12, height=14, bg=bg, highlightthickness=0)
+        dot.pack(side="left", padx=(0, 3))
+        evaluated = bool(app.dsm_work.get(disorder["id"], {}).get("answers"))
+        dot_color = palette.accent if evaluated else palette.border_strong
+        dot.create_oval(3, 4, 9, 10, fill=dot_color, outline="")
+        name = _lbl(app, row, str(disorder["name"]), font="small_bold" if selected else "small", fg=palette.ink, bg=bg, wraplength=184 if indent else 204)
+        name.pack(side="left", fill="x", expand=True)
+        code = str(disorder.get("icd10_code") or "—")
+        code_label = _lbl(app, row, code, font="mono_small", fg=_tok(palette, "text_muted", palette.muted), bg=bg)
+        code_label.pack(side="right", padx=(4, 0))
+        row_hover([row, dot, name, code_label], bg, hover)
+
+        def choose(_event: Any = None, oid: str = disorder["id"]) -> str:
+            app.open_disorder(oid)
+            return "break"
+
+        for widget in (row, dot, name, code_label):
+            widget.bind("<Button-1>", choose)
+        app.dsm_tree_rows = getattr(app, "dsm_tree_rows", {})
+        app.dsm_tree_rows[disorder["id"]] = row
+
     filtered = bool(app.dsm_query.strip() or app.dsm_filter_flags or app.dsm_age_filter)
-    if filtered:
+    if not matches:
+        _lbl(app, tree_inner, "No entries match this search.", font="small", fg=_tok(palette, "text_muted", palette.muted), bg=palette.surface).pack(fill="x", padx=10, pady=12)
+    elif filtered:
         for disorder in matches:
-            code = disorder.get("icd10_code") or "—"
-            tree.insert("", "end", iid=disorder["id"], text=f"{disorder['name']}  [{code}]")
+            make_disorder_row(tree_inner, disorder)
     else:
+        open_chapters = getattr(app, "_dsm_open_chapters", None)
+        if open_chapters is None:
+            open_chapters = set()
+            app._dsm_open_chapters = open_chapters
+        if app.dsm_selected:
+            selected_disorder = dsm.load_schema_bundle().disorder(app.dsm_selected)
+            if selected_disorder and selected_disorder.get("chapter"):
+                open_chapters.add(str(selected_disorder["chapter"]))
         for chapter in dsm.load_schema_bundle().chapters:
             chapter_disorders = [d for d in matches if d.get("chapter") == chapter["id"]]
             if not chapter_disorders:
                 continue
-            parent = tree.insert("", "end", iid=f"chapter:{chapter['id']}", text=f"{chapter['number']}. {chapter['name']}", open=False)
-            for disorder in chapter_disorders:
-                code = disorder.get("icd10_code") or "—"
-                tree.insert(parent, "end", iid=disorder["id"], text=f"{disorder['name']}  [{code}]")
+            is_open = str(chapter["id"]) in open_chapters
+            row_bg = _tok(palette, "surface_alt", palette.surface_alt)
+            hover = _tok(palette, "surface_hover", palette.surface_alt)
+            chapter_row = tk.Frame(tree_inner, bg=row_bg, padx=4, pady=6, cursor="hand2")
+            chapter_row.pack(fill="x", pady=(1, 0))
+            chevron = tk.Canvas(chapter_row, width=16, height=16, bg=row_bg, highlightthickness=0)
+            chevron.pack(side="left", padx=(0, 3))
+            _draw_icon_widget(chevron, "chevron_down" if is_open else "chevron_right", 8, 8, 12, palette.accent)
+            chapter_title = _lbl(app, chapter_row, f"{chapter['number']}. {chapter['name']}", font="small_bold", fg=palette.ink, bg=row_bg, wraplength=188)
+            chapter_title.pack(side="left", fill="x", expand=True)
+            count_badge = _lbl(app, chapter_row, str(len(chapter_disorders)), font="mono_small", fg=palette.accent_dark, bg=_tok(palette, "accent_tint", palette.accent_soft), padx=5, pady=0)
+            count_badge.pack(side="right", padx=(4, 0))
+            row_hover([chapter_row, chevron, chapter_title, count_badge], row_bg, hover)
 
-    def on_tree_select(_event: Any) -> None:
-        if getattr(app, "_dsm_tree_syncing", False):
-            return
-        selection = tree.selection()
-        if not selection:
-            return
-        chosen = selection[0]
-        if chosen.startswith("chapter:"):
-            return
-        if chosen == app.dsm_selected:
-            return
-        app.open_disorder(chosen)
+            def toggle_chapter(_event: Any = None, cid: str = str(chapter["id"])) -> str:
+                if cid in open_chapters:
+                    open_chapters.discard(cid)
+                else:
+                    open_chapters.add(cid)
+                app.render()
+                return "break"
 
-    tree.bind("<<TreeviewSelect>>", on_tree_select)
-    if app.dsm_selected and tree.exists(app.dsm_selected):
-        try:
-            app._dsm_tree_syncing = True
-            tree.selection_set(app.dsm_selected)
-            tree.see(app.dsm_selected)
-        except tk.TclError:
-            pass
-        finally:
-            app._dsm_tree_syncing = False
+            for widget in (chapter_row, chevron, chapter_title, count_badge):
+                widget.bind("<Button-1>", toggle_chapter)
+            if is_open:
+                for disorder in chapter_disorders:
+                    make_disorder_row(tree_inner, disorder, indent=10)
 
     # ----------------------------------------------------------- right pane
-    right = tk.Frame(split, bg=palette.bg)
-    right.grid(row=0, column=1, sticky="nsew")
+    right = tk.Frame(split, bg=canvas_bg)
+    right.grid(row=0, column=2, sticky="nsew")
     app.workbench_right = right
 
     if app.dsm_selected is None:
-        card = tk.Frame(right, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border, padx=24, pady=24)
+        card = tk.Frame(right, bg=palette.surface, highlightthickness=1, highlightbackground=border, padx=24, pady=24)
         card.pack(fill="x")
         _lbl(app, card, "Select a disorder to begin", font="card_title").pack(fill="x")
         _lbl(
@@ -245,7 +416,7 @@ def render(app: Any, page: tk.Frame) -> None:
             "Browse the 22 chapters on the left, or search by name, ICD-10-CM code, symptom "
             "keyword or age group. Use the tabs to review criteria, subtypes and specifiers, "
             "differential comparisons, context and risk, and a local PDF reference.",
-            fg=palette.muted,
+            fg=_tok(palette, "text_secondary", palette.muted),
             wraplength=560,
         ).pack(fill="x", pady=(6, 0))
         return
@@ -255,7 +426,7 @@ def render(app: Any, page: tk.Frame) -> None:
     _render_header(app, right, disorder, evaluation)
     _render_status_strip(app, right, evaluation)
     _render_tabs(app, right)
-    body = tk.Frame(right, bg=palette.bg)
+    body = tk.Frame(right, bg=canvas_bg)
     body.pack(fill="both", expand=True, pady=(10, 0))
     app.workbench_body = body
     if app.dsm_tab == "criteria":
@@ -270,10 +441,16 @@ def render(app: Any, page: tk.Frame) -> None:
         _render_pdf(app, body, disorder)
 
 
+def _toggle_sidebar(app: Any) -> None:
+    app._dsm_sidebar_collapsed = not bool(getattr(app, "_dsm_sidebar_collapsed", False))
+    app.render()
+
 def _render_header(app: Any, parent: tk.Misc, disorder: dict[str, Any], evaluation: Any) -> None:
     palette = app.palette
-    header = tk.Frame(parent, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border, padx=16, pady=12)
+    border = _tok(palette, "border", palette.border)
+    header = tk.Frame(parent, bg=palette.surface, highlightthickness=1, highlightbackground=border, padx=16, pady=12)
     header.pack(fill="x")
+    tk.Frame(header, bg=_tok(palette, "specular_top", palette.surface_alt), height=1).pack(fill="x", pady=(0, 8))
     top = tk.Frame(header, bg=palette.surface)
     top.pack(fill="x")
     title_box = tk.Frame(top, bg=palette.surface)
@@ -282,8 +459,26 @@ def _render_header(app: Any, parent: tk.Misc, disorder: dict[str, Any], evaluati
     badges = tk.Frame(top, bg=palette.surface)
     badges.pack(side="right", anchor="ne")
     code = evaluation.icd10_code or "no code"
-    app.dsm_code_label = make_pill(badges, f"ICD-10-CM {code}", palette, bg=palette.accent_soft, fg=palette.accent_dark)
-    app.dsm_code_label.pack(side="left", padx=(0, 6))
+    code_pill = make_pill(badges, f"ICD-10-CM {code}", palette, bg=_tok(palette, "accent_tint", palette.accent_soft), fg=palette.accent_dark)
+    code_pill.configure(cursor="hand2")
+    code_pill.pack(side="left", padx=(0, 6))
+
+    def copy_code(_event: Any = None) -> str:
+        copier = getattr(app, "copy_dsm_icd_code", None)
+        if callable(copier):
+            copier()
+            return "break"
+        try:
+            app.root.clipboard_clear()
+            app.root.clipboard_append(str(evaluation.icd10_code or ""))
+        except tk.TclError:
+            pass
+        _toast(app, f"Copied ICD-10-CM code {evaluation.icd10_code or ''}".strip())
+        return "break"
+
+    code_pill.bind("<Button-1>", copy_code)
+    code_pill.bind("<Return>", copy_code)
+    app.dsm_code_label = code_pill
     status_text = status_label(evaluation.status)
     if evaluation.provisional and evaluation.status != "meets_threshold":
         status_text += " · Provisional"
@@ -315,49 +510,57 @@ def _render_header(app: Any, parent: tk.Misc, disorder: dict[str, Any], evaluati
     )
     error_label.pack(side="left", padx=(10, 0))
     app.dsm_error_label = error_label
-    header_label = _lbl(app, header, evaluation.label, font="small", fg=palette.muted)
+    header_label = _lbl(app, header, evaluation.label, font="small", fg=_tok(palette, "text_secondary", palette.muted))
     header_label.pack(fill="x", pady=(6, 0))
     app.dsm_header_label = header_label
 
-
 def _render_status_strip(app: Any, parent: tk.Misc, evaluation: Any) -> None:
     palette = app.palette
-    strip = tk.Frame(parent, bg=palette.bg)
+    strip = tk.Frame(parent, bg=_tok(palette, "canvas", palette.bg))
     strip.pack(fill="x", pady=(8, 0))
     app.dsm_status_chips = {}
-    for criterion in evaluation.criteria:
+    for index, criterion in enumerate(evaluation.criteria):
         bg, fg = criterion_chip_colors(criterion.status, palette)
+        label_id = "Exclusions" if str(criterion.id).lower().startswith("exclusion") else str(criterion.id)
         chip = tk.Label(
             strip,
-            text=f"{criterion.id}: {status_label(criterion.status)}",
+            text=f"{label_id}: {status_label(criterion.status)}",
             font=app.fonts["small_bold"],
             fg=fg,
             bg=bg,
             padx=9,
             pady=4,
             highlightthickness=1,
-            highlightbackground=palette.border,
+            highlightbackground=_tok(palette, "border", palette.border),
         )
-        chip.pack(side="left", padx=(0, 6))
+        chip.grid(row=index // 4, column=index % 4, sticky="w", padx=(0, 6), pady=(0, 5))
         app.dsm_status_chips[criterion.id] = chip
 
 
 def _render_tabs(app: Any, parent: tk.Misc) -> None:
     palette = app.palette
-    row = tk.Frame(parent, bg=palette.bg)
+    row = tk.Frame(parent, bg=_tok(palette, "canvas", palette.bg))
     row.pack(fill="x", pady=(8, 0))
+    track = tk.Frame(
+        row,
+        bg=_tok(palette, "surface_alt", palette.surface_alt),
+        highlightthickness=1,
+        highlightbackground=_tok(palette, "border", palette.border),
+        padx=4,
+        pady=4,
+    )
+    track.pack(side="left")
     for tab_id, label in TABS:
         active = tab_id == app.dsm_tab
         button = _btn(
             app,
-            row,
+            track,
             label,
             lambda tid=tab_id: app.set_dsm_tab(tid),
             key=f"dsm_tab_{tab_id}",
-            kind="primary" if active else "secondary",
+            kind="primary" if active else "ghost",
         )
-        button.pack(side="left", padx=(0, 6))
-
+        button.pack(side="left", padx=(0, 3))
 
 def _hint_text(app: Any, disorder_id: str, criterion_id: str) -> str:
     hints = app.dsm_hints.get(disorder_id, {})

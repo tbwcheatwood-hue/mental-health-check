@@ -7,6 +7,12 @@ from typing import Any
 
 from ..theme import FONT_LABELS, FONT_SCALES, THEME_LABELS, THEME_NAMES
 
+try:
+    from ..theme import DENSITY_LABELS, DENSITY_SCALES
+except ImportError:  # pragma: no cover - compatibility with older theme module
+    DENSITY_SCALES = {"compact": 0.9, "default": 1.0, "large": 1.1}
+    DENSITY_LABELS = {"compact": "Compact", "default": "Default", "large": "Large"}
+
 
 def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, bg: str | None = None, **kwargs: Any) -> tk.Label:
     palette = app.palette
@@ -36,7 +42,8 @@ def _btn(app: Any, parent: tk.Misc, text: str, command: Any, key: str, kind: str
 def _card(app: Any, parent: tk.Misc) -> tuple[tk.Frame, tk.Frame]:
     palette = app.palette
     outer = tk.Frame(parent, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border, padx=16, pady=14)
-    outer.pack(fill="x", pady=(0, 10))
+    outer.pack(fill="x", pady=(0, 12))
+    tk.Frame(outer, bg=getattr(palette, "specular_top", palette.border), height=1).pack(fill="x", pady=(0, 10))
     inner = tk.Frame(outer, bg=palette.surface)
     inner.pack(fill="both", expand=True)
     return outer, inner
@@ -76,11 +83,21 @@ def render(app: Any, page: tk.Frame) -> None:
             app, row2, label, lambda n=name: app.apply_font_scale(n),
             key=f"font_{name}", kind="primary" if app.font_scale_name == name else "secondary",
         ).pack(side="left", padx=(6, 0))
+    row_density = tk.Frame(inner, bg=palette.surface)
+    row_density.pack(fill="x", pady=(4, 4))
+    _lbl(app, row_density, "Density:", font="body_bold").pack(side="left")
+    current_density = getattr(app, "density_name", "default")
+    for name, label in DENSITY_LABELS.items():
+        _btn(
+            app, row_density, str(label),
+            lambda n=name: app.apply_density(n) if hasattr(app, "apply_density") else None,
+            key=f"density_{name}", kind="primary" if current_density == name else "secondary",
+        ).pack(side="left", padx=(6, 0))
     reduced_var = tk.BooleanVar(master=app.root, value=app.reduced_motion)
     app.reduced_motion_var = reduced_var
     tk.Checkbutton(
         inner,
-        text="Reduced motion (the app has no decorative animations; keep this on if you prefer no transitions)",
+        text="Reduced motion (turn off the subtle transitions and background texture)",
         variable=reduced_var,
         command=lambda: app.set_reduced_motion(bool(reduced_var.get())),
         font=app.fonts["body"],

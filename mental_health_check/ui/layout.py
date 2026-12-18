@@ -9,35 +9,76 @@ from .. import dsm
 from ..instruments import list_instruments
 
 NAV_ITEMS = (
-    ("overview", "Overview", "⌂"),
-    ("screeners", "Screeners", "≡"),
-    ("workbench", "DSM-5-TR Diagnostics", "§"),
-    ("trends", "Trends & History", "↗"),
-    ("export", "Clinician Summary", "⇩"),
-    ("safety", "Crisis & Safety", "✚"),
-    ("settings", "Privacy & Settings", "⚙"),
+    ("overview", "Overview", "home"),
+    ("screeners", "Screeners", "screeners"),
+    ("workbench", "DSM-5-TR Diagnostics", "workbench"),
+    ("trends", "Trends & History", "trends"),
+    ("export", "Clinician Summary", "export"),
+    ("safety", "Crisis & Safety", "safety"),
+    ("settings", "Privacy & Settings", "settings"),
 )
 
-SIDEBAR_EXPANDED_WIDTH = 208
-SIDEBAR_COLLAPSED_WIDTH = 58
+NAV_GLYPHS = {
+    "overview": "⌂",
+    "screeners": "≡",
+    "workbench": "§",
+    "trends": "↗",
+    "export": "⇩",
+    "safety": "✚",
+    "settings": "⚙",
+}
+
+SIDEBAR_EXPANDED_WIDTH = 224
+SIDEBAR_COLLAPSED_WIDTH = 62
+
+
+def _token(palette: Any, name: str, fallback: str) -> str:
+    value = getattr(palette, name, None)
+    return value if isinstance(value, str) and value else fallback
 
 
 def nav_button_text(key: str, collapsed: bool) -> str:
-    for item_key, label, icon in NAV_ITEMS:
+    for item_key, label, _icon in NAV_ITEMS:
         if item_key == key:
-            return icon if collapsed else f"{icon}  {label}"
+            glyph = NAV_GLYPHS.get(key, "·")
+            return glyph if collapsed else f"{glyph}  {label}"
     return key
 
 
+def _draw_icon(canvas: tk.Canvas, app: Any, name: str, x: int, y: int, *, size: int = 16, color: str | None = None) -> None:
+    color = color or _token(app.palette, "text_secondary", getattr(app.palette, "muted", "#9AA5B8"))
+    try:
+        from .. import icons as icon_lib  # type: ignore
+
+        drawer = getattr(icon_lib, "draw_icon", None)
+    except ImportError:
+        drawer = None
+    if callable(drawer):
+        try:
+            drawer(canvas, name, x, y, size=size, color=color)
+            return
+        except (tk.TclError, TypeError, ValueError):
+            pass
+    glyph = NAV_GLYPHS.get(name, "·")
+    try:
+        canvas.create_text(x, y, text=glyph, fill=color, font=("TkDefaultFont", max(9, size - 4), "bold"))
+    except tk.TclError:
+        pass
+
+
 def build_sidebar(app: Any, parent: tk.Misc) -> tk.Frame:
-    """Build the collapsible navigation column in the body's first column."""
+    """Build the collapsible navigation rail in the body's first column."""
 
     palette = app.palette
-    frame = tk.Frame(parent, bg=palette.surface_alt, padx=8, pady=12)
-    frame.grid(row=0, column=0, sticky="nsw", padx=(0, 2), pady=(18, 18))
+    rail = _token(palette, "rail", palette.surface_alt)
+    text = _token(palette, "text_primary", palette.ink)
+    secondary = _token(palette, "text_secondary", palette.muted)
+    frame = tk.Frame(parent, bg=rail, padx=8, pady=12)
+    frame.grid(row=0, column=0, sticky="nsw", padx=(0, 0), pady=(16, 16))
     frame.grid_propagate(True)
     app.sidebar_frame = frame
     app._sidebar_collapsed = False
+    app._nav_indicators = {}
 
     toggle = tk.Button(
         frame,
@@ -49,24 +90,42 @@ def build_sidebar(app: Any, parent: tk.Misc) -> tk.Frame:
         highlightthickness=2,
         takefocus=True,
         cursor="hand2",
-        bg=palette.surface_alt,
-        fg=palette.muted,
-        activebackground=palette.accent_soft,
-        activeforeground=palette.ink,
-        highlightbackground=palette.surface_alt,
+        bg=rail,
+        fg=secondary,
+        activebackground=_token(palette, "surface_hover", palette.accent_soft),
+        activeforeground=text,
+        highlightbackground=rail,
         highlightcolor=palette.focus,
         anchor="w",
-        padx=6,
-        pady=6,
+        padx=8,
+        pady=7,
     )
-    toggle.pack(fill="x", pady=(0, 8))
+    toggle.pack(fill="x", pady=(0, 10))
+    toggle.bind("<Return>", lambda _event, b=toggle: app._activate_button(b))
     app.sidebar_toggle = toggle
 
+    section = tk.Label(
+        frame,
+        text="WORKSPACE",
+        font=app.fonts["overline"],
+        fg=_token(palette, "text_muted", palette.muted),
+        bg=rail,
+        anchor="w",
+    )
+    section.pack(fill="x", padx=8, pady=(0, 4))
+    app._sidebar_section_labels = [section]
+
     app.nav_buttons = {}
-    for key, label, icon in NAV_ITEMS:
+    for key, label, icon_name in NAV_ITEMS:
+        row = tk.Frame(frame, bg=rail)
+        row.pack(fill="x", pady=2)
+        indicator = tk.Frame(row, bg=rail, width=3, height=26)
+        indicator.pack(side="left", fill="y", padx=(0, 5))
+        indicator.pack_propagate(False)
+        glyph = NAV_GLYPHS.get(key, "·")
         button = tk.Button(
-            frame,
-            text=f"{icon}  {label}",
+            row,
+            text=f"{glyph}  {label}",
             command=lambda view=key: app.navigate(view),
             font=app.fonts["small_bold"],
             relief="flat",
@@ -74,29 +133,129 @@ def build_sidebar(app: Any, parent: tk.Misc) -> tk.Frame:
             highlightthickness=2,
             takefocus=True,
             cursor="hand2",
-            bg=palette.surface_alt,
-            fg=palette.ink,
-            activebackground=palette.accent_soft,
-            activeforeground=palette.ink,
-            highlightbackground=palette.surface_alt,
+            bg=rail,
+            fg=text,
+            activebackground=_token(palette, "surface_hover", palette.accent_soft),
+            activeforeground=text,
+            highlightbackground=rail,
             highlightcolor=palette.focus,
             anchor="w",
             justify="left",
             padx=8,
-            pady=8,
+            pady=9,
         )
-        button.pack(fill="x", pady=1)
+        button.pack(side="left", fill="x", expand=True)
         button.bind("<Return>", lambda _event, b=button: app._activate_button(b))
         app.nav_buttons[key] = button
-    app._refresh_nav_highlight()
+        app._nav_indicators[key] = indicator
+
+    # Bottom-pinned privacy status pill.
+    sp = frame
+    privacy_wrap = tk.Frame(
+        sp,
+        bg=_token(palette, "accent_tint", palette.accent_soft_light),
+        highlightthickness=1,
+        highlightbackground=_token(palette, "border", palette.border),
+        padx=10,
+        pady=8,
+    )
+    privacy_wrap.pack(side="bottom", fill="x", pady=(18, 0))
+    app.sidebar_privacy_frame = privacy_wrap
+    tk.Label(
+        privacy_wrap,
+        text="PRIVACY",
+        font=app.fonts["overline"],
+        fg=_token(palette, "text_muted", palette.muted),
+        bg=_token(palette, "accent_tint", palette.accent_soft_light),
+        anchor="w",
+    ).pack(fill="x")
+    privacy = tk.Label(
+        privacy_wrap,
+        textvariable=app.privacy_badge_text,
+        font=app.fonts["small_bold"],
+        fg=_token(palette, "accent_dark", palette.accent_dark),
+        bg=_token(palette, "accent_tint", palette.accent_soft_light),
+        anchor="w",
+        justify="left",
+        wraplength=150,
+    )
+    privacy.pack(fill="x", pady=(2, 0))
+    app.sidebar_privacy_label = privacy
+
+    refresh_sidebar(app)
     return frame
+
+
+def refresh_sidebar(app: Any) -> None:
+    """Refresh nav hover/active styling and the 3px active indicator pill."""
+
+    if not getattr(app, "nav_buttons", None):
+        return
+    palette = app.palette
+    rail = _token(palette, "rail", palette.surface_alt)
+    text = _token(palette, "text_primary", palette.ink)
+    secondary = _token(palette, "text_secondary", palette.muted)
+    active_bg = _token(palette, "surface_hover", palette.accent_soft)
+    screen_to_nav = {
+        "home": "overview",
+        "question": "screeners",
+        "result": "screeners",
+        "screeners": "screeners",
+        "cross_cutting": "screeners",
+        "cross_cutting_result": "screeners",
+        "whodas": "screeners",
+        "whodas_result": "screeners",
+        "stressors": "screeners",
+        "cultural": "screeners",
+        "workbench": "workbench",
+        "trends": "trends",
+        "export": "export",
+        "safety": "safety",
+        "settings": "settings",
+        "cross_cutting_result": "screeners",
+    }
+    active = screen_to_nav.get(getattr(app, "screen", "home"), "overview")
+    indicators = getattr(app, "_nav_indicators", {})
+    for key, button in app.nav_buttons.items():
+        try:
+            button.configure(
+                bg=active_bg if key == active else rail,
+                fg=_token(palette, "accent_dark", palette.accent_dark) if key == active else text,
+                activebackground=active_bg,
+                activeforeground=text,
+                highlightbackground=rail,
+                highlightcolor=palette.focus,
+            )
+        except tk.TclError:
+            pass
+        indicator = indicators.get(key)
+        if indicator is not None:
+            try:
+                indicator.configure(bg=palette.accent if key == active else rail)
+            except tk.TclError:
+                pass
+    for label in getattr(app, "_sidebar_section_labels", []):
+        try:
+            label.configure(bg=rail, fg=_token(palette, "text_muted", secondary))
+        except tk.TclError:
+            pass
+    privacy_frame = getattr(app, "sidebar_privacy_frame", None)
+    if privacy_frame is not None:
+        try:
+            privacy_frame.configure(
+                bg=_token(palette, "accent_tint", palette.accent_soft_light),
+                highlightbackground=_token(palette, "border", palette.border),
+            )
+        except tk.TclError:
+            pass
 
 
 def add_status_controls(app: Any, header: tk.Misc) -> None:
     """Add the privacy badge, panic wipe and command palette buttons."""
 
     palette = app.palette
-    frame = tk.Frame(header, bg=palette.bg)
+    canvas_bg = _token(palette, "canvas", palette.bg)
+    frame = tk.Frame(header, bg=canvas_bg)
     frame.pack(side="right", anchor="center", padx=(0, 10))
     app.status_frame = frame
 
@@ -105,17 +264,19 @@ def add_status_controls(app: Any, header: tk.Misc) -> None:
         frame,
         textvariable=app.privacy_badge_text,
         font=app.fonts["small_bold"],
-        fg=palette.accent_dark,
-        bg=palette.chip_bg,
+        fg=_token(palette, "accent_dark", palette.accent_dark),
+        bg=_token(palette, "accent_tint", palette.chip_bg),
         padx=10,
         pady=5,
+        highlightthickness=1,
+        highlightbackground=_token(palette, "border", palette.border),
     )
     badge.pack(side="left", padx=(0, 8))
     app.privacy_badge = badge
 
     search = tk.Button(
         frame,
-        text="Search  Ctrl+K",
+        text="⌕  Search   Ctrl+K",
         command=app.open_command_palette,
         font=app.fonts["small_bold"],
         relief="flat",
@@ -123,11 +284,11 @@ def add_status_controls(app: Any, header: tk.Misc) -> None:
         highlightthickness=2,
         takefocus=True,
         cursor="hand2",
-        bg=palette.surface,
-        fg=palette.ink,
-        activebackground=palette.accent_soft,
-        activeforeground=palette.ink,
-        highlightbackground=palette.border_strong,
+        bg=_token(palette, "surface", palette.surface),
+        fg=_token(palette, "text_primary", palette.ink),
+        activebackground=_token(palette, "surface_hover", palette.accent_soft),
+        activeforeground=_token(palette, "text_primary", palette.ink),
+        highlightbackground=_token(palette, "border_strong", palette.border_strong),
         highlightcolor=palette.focus,
         padx=10,
         pady=6,
@@ -146,10 +307,10 @@ def add_status_controls(app: Any, header: tk.Misc) -> None:
         highlightthickness=2,
         takefocus=True,
         cursor="hand2",
-        bg=palette.alert_bg,
+        bg=canvas_bg,
         fg=palette.alert,
-        activebackground=palette.alert_border,
-        activeforeground=palette.ink,
+        activebackground=palette.alert_bg,
+        activeforeground=palette.alert,
         highlightbackground=palette.alert_border,
         highlightcolor=palette.focus,
         padx=10,
@@ -264,7 +425,7 @@ def run_palette_item(app: Any, item: dict[str, Any]) -> None:
 
 
 def open_command_palette(app: Any) -> None:
-    """Open or focus the Ctrl+K fuzzy command palette."""
+    """Open or focus the floating Ctrl+K fuzzy command palette."""
 
     if app.closed:
         return
@@ -274,66 +435,134 @@ def open_command_palette(app: Any) -> None:
             if existing.winfo_exists():
                 existing.lift()
                 existing.focus_force()
+                if app.palette_entry is not None:
+                    app.palette_entry.focus_set()
                 return
         except tk.TclError:
             pass
+
     palette = app.palette
+    previous = app.root.focus_get() if hasattr(app.root, "focus_get") else None
+    app._palette_prev_focus = previous
+
+    # Dim backdrop floating behind the centered modal.
+    backdrop = tk.Toplevel(app.root)
+    backdrop.overrideredirect(True)
+    backdrop.configure(bg="#000000")
     try:
-        app._palette_prev_focus = app.root.focus_get()
-    except (tk.TclError, AttributeError):
-        app._palette_prev_focus = None
-    window = tk.Toplevel(app.root)
-    window.title("Command palette")
-    window.configure(bg=palette.bg)
-    window.transient(app.root)
-    window.geometry("640x420")
-    window.minsize(420, 280)
-    try:
-        x = app.root.winfo_rootx() + 120
-        y = app.root.winfo_rooty() + 100
-        window.geometry(f"+{max(0, x)}+{max(0, y)}")
+        backdrop.attributes("-alpha", 0.35)
+        backdrop.geometry(
+            f"{max(1, app.root.winfo_screenwidth())}x{max(1, app.root.winfo_screenheight())}+0+0"
+        )
     except tk.TclError:
         pass
+    app._palette_backdrop = backdrop
+
+    window = tk.Toplevel(app.root)
+    window.withdraw()
+    window.title("Command palette")
+    window.configure(bg=_token(palette, "modal", palette.surface))
+    window.transient(app.root)
+    window.overrideredirect(True)
+    window.configure(highlightthickness=1, highlightbackground=_token(palette, "border_strong", palette.border_strong))
     app.palette_window = window
 
+    width, height = 680, 540
+    try:
+        root_w = max(1, app.root.winfo_width())
+        root_h = max(1, app.root.winfo_height())
+        root_x = app.root.winfo_rootx()
+        root_y = app.root.winfo_rooty()
+        if root_w <= 1 or root_h <= 1:
+            root_x, root_y = 40, 40
+        x = root_x + max(0, (root_w - width) // 2)
+        y = root_y + max(0, (root_h - height) // 3)
+    except tk.TclError:
+        x, y = 80, 80
+    window.geometry(f"{width}x{height}+{x}+{y}")
+
+    shell = tk.Frame(window, bg=_token(palette, "modal", palette.surface), padx=18, pady=16)
+    shell.pack(fill="both", expand=True)
+
+    heading = tk.Frame(shell, bg=_token(palette, "modal", palette.surface))
+    heading.pack(fill="x", pady=(0, 10))
     tk.Label(
-        window,
-        text="Jump to a screener, a DSM-5-TR reference entry, an ICD-10-CM code, or an action.",
-        font=app.fonts["small"],
-        fg=palette.muted,
-        bg=palette.bg,
+        heading,
+        text="COMMAND PALETTE",
+        font=app.fonts["overline"],
+        fg=_token(palette, "text_muted", palette.muted),
+        bg=_token(palette, "modal", palette.surface),
         anchor="w",
-        justify="left",
-        wraplength=600,
-    ).pack(fill="x", padx=14, pady=(12, 6))
-    query_var = tk.StringVar(master=window, value="")
-    entry = tk.Entry(
-        window,
-        textvariable=query_var,
-        font=app.fonts["body"],
-        bg=palette.surface,
-        fg=palette.ink,
-        insertbackground=palette.ink,
-        relief="flat",
-        highlightthickness=2,
-        highlightbackground=palette.border_strong,
-        highlightcolor=palette.focus,
+    ).pack(side="left")
+    tk.Label(
+        heading,
+        text="Esc",
+        font=app.fonts["kbd"] if "kbd" in app.fonts else app.fonts["small_bold"],
+        fg=_token(palette, "text_secondary", palette.muted),
+        bg=_token(palette, "modal", palette.surface),
+        padx=8,
+        pady=2,
+        highlightthickness=1,
+        highlightbackground=_token(palette, "border", palette.border),
+    ).pack(side="right")
+
+    search_row = tk.Frame(
+        shell,
+        bg=_token(palette, "surface", palette.surface),
+        highlightthickness=1,
+        highlightbackground=_token(palette, "border_strong", palette.border_strong),
     )
-    entry.pack(fill="x", padx=14, pady=(0, 8))
+    search_row.pack(fill="x", pady=(0, 12))
+    tk.Label(
+        search_row,
+        text="⌕",
+        font=app.fonts["page_title"],
+        fg=_token(palette, "text_secondary", palette.muted),
+        bg=_token(palette, "surface", palette.surface),
+        padx=10,
+    ).pack(side="left")
+    query_var = tk.StringVar(master=app.root, value="")
+    app.palette_query_var = query_var
+    entry = tk.Entry(
+        search_row,
+        textvariable=query_var,
+        font=app.fonts["h2"],
+        relief="flat",
+        borderwidth=0,
+        bg=_token(palette, "surface", palette.surface),
+        fg=_token(palette, "text_primary", palette.ink),
+        insertbackground=_token(palette, "text_primary", palette.ink),
+        highlightthickness=0,
+        takefocus=True,
+    )
+    entry.pack(side="left", fill="x", expand=True, padx=(0, 10), pady=12)
+    app.palette_entry = entry
 
     listbox = tk.Listbox(
-        window,
+        shell,
         font=app.fonts["body"],
-        bg=palette.surface,
-        fg=palette.ink,
-        selectbackground=palette.accent,
-        selectforeground=palette.on_accent,
-        highlightthickness=1,
-        highlightbackground=palette.border,
+        bg=_token(palette, "surface", palette.surface),
+        fg=_token(palette, "text_primary", palette.ink),
+        selectbackground=_token(palette, "accent_tint", palette.accent_soft_selected),
+        selectforeground=_token(palette, "accent_dark", palette.accent_dark),
+        highlightthickness=0,
         activestyle="none",
         borderwidth=0,
+        selectmode="browse",
     )
-    listbox.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+    listbox.pack(fill="both", expand=True)
+    app.palette_listbox = listbox
+
+    footer = tk.Frame(shell, bg=_token(palette, "modal", palette.surface))
+    footer.pack(fill="x", pady=(10, 0))
+    tk.Label(
+        footer,
+        text="Enter select   ·   ↑ ↓ move   ·   Screener, action, or DSM-5-TR entry",
+        font=app.fonts["small"],
+        fg=_token(palette, "text_muted", palette.muted),
+        bg=_token(palette, "modal", palette.surface),
+        anchor="w",
+    ).pack(side="left")
 
     all_items = build_palette_items(app)
     app.palette_visible_items = []
@@ -343,26 +572,26 @@ def open_command_palette(app: Any) -> None:
         app.palette_visible_items = matches
         listbox.delete(0, "end")
         for item in matches:
-            listbox.insert("end", f"{item['label']}  ·  {item['detail']}")
+            category = str(item.get("kind", "item")).capitalize()
+            listbox.insert("end", f"  {category}   ·   {item['label']}   ·   {item['detail']}")
         if matches:
             listbox.selection_clear(0, "end")
             listbox.selection_set(0)
             listbox.activate(0)
 
     def close(*_args: Any) -> None:
-        window_to_close = window
-        previous = getattr(app, "_palette_prev_focus", None)
+        previous_focus = getattr(app, "_palette_prev_focus", None)
         if hasattr(app, "_close_palette_window"):
             app._close_palette_window()
         else:
             app.palette_window = None
             try:
-                window_to_close.destroy()
+                window.destroy()
             except tk.TclError:
                 pass
         try:
-            if previous is not None and previous.winfo_exists():
-                previous.focus_set()
+            if previous_focus is not None and previous_focus.winfo_exists():
+                previous_focus.focus_set()
         except (tk.TclError, AttributeError):
             pass
 
@@ -392,6 +621,21 @@ def open_command_palette(app: Any) -> None:
         listbox.activate(index)
         listbox.see(index)
 
+    def cleanup(*_args: Any) -> None:
+        backdrop_widget = getattr(app, "_palette_backdrop", None)
+        if backdrop_widget is not None:
+            try:
+                if backdrop_widget.winfo_exists():
+                    backdrop_widget.destroy()
+            except tk.TclError:
+                pass
+        if getattr(app, "_palette_backdrop", None) is backdrop_widget:
+            app._palette_backdrop = None
+        if getattr(app, "palette_window", None) is window:
+            app.palette_window = None
+            app.palette_entry = None
+            app.palette_listbox = None
+
     query_var.trace_add("write", refresh)
     listbox.configure(takefocus=True)
     listbox.bind("<Double-Button-1>", activate)
@@ -403,40 +647,17 @@ def open_command_palette(app: Any) -> None:
     entry.bind("<Up>", lambda _e: move(-1) or "break")
     listbox.bind("<Down>", lambda _e: move(1) or "break")
     listbox.bind("<Up>", lambda _e: move(-1) or "break")
-
-    def cycle_focus(next_widget: tk.Misc) -> str:
-        try:
-            if next_widget.winfo_exists():
-                next_widget.focus_set()
-        except tk.TclError:
-            pass
-        return "break"
-
-    entry.bind("<Tab>", lambda _e: cycle_focus(listbox))
-    entry.bind("<Shift-Tab>", lambda _e: cycle_focus(listbox))
-    listbox.bind("<Tab>", lambda _e: cycle_focus(entry))
-    listbox.bind("<Shift-Tab>", lambda _e: cycle_focus(entry))
+    window.bind("<Escape>", close)
     entry.bind("<Escape>", lambda _e: close() or "break")
     listbox.bind("<Escape>", lambda _e: close() or "break")
-    window.bind("<Escape>", lambda _e: close() or "break")
-    window.bind("<Control-k>", lambda _e: close() or "break")
-    window.bind("<Control-K>", lambda _e: close() or "break")
-    window.protocol("WM_DELETE_WINDOW", lambda: close())
+    window.protocol("WM_DELETE_WINDOW", close)
+    window.bind("<Destroy>", cleanup, add="+")
 
-    def on_destroy(event: tk.Event) -> None:
-        if event.widget is window and getattr(app, "palette_window", None) is window:
-            app.palette_window = None
-            app.palette_entry = None
-            app.palette_listbox = None
-            app.palette_query_var = None
-            app.palette_visible_items = []
-
-    window.bind("<Destroy>", on_destroy)
     refresh()
+    window.deiconify()
     try:
+        window.lift()
+        window.focus_force()
         entry.focus_set()
     except tk.TclError:
         pass
-    app.palette_entry = entry
-    app.palette_listbox = listbox
-    app.palette_query_var = query_var

@@ -79,6 +79,11 @@ class IntegratedDesktopFlowTests(unittest.TestCase):
         self.root.update()
 
     def tearDown(self) -> None:
+        try:
+            self.root.update_idletasks()
+            self.root.update()
+        except tk.TclError:
+            pass
         if getattr(self, "app", None) is not None and not self.app.closed:
             self.app.close()
 
@@ -459,6 +464,364 @@ class IntegratedDesktopFlowTests(unittest.TestCase):
             self.root.winfo_exists()
         # Idempotent and safe after the root is gone.
         self.app.close()
+
+
+class VisualOverhaulFlowTests(unittest.TestCase):
+    """Contract tests for the tokenized theme, density, toasts and ICD copy."""
+
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk cannot connect to a display: {exc}")
+        self.root.withdraw()
+        self.app: App = create_app(self.root)
+        self.root.update()
+
+    def tearDown(self) -> None:
+        try:
+            self.root.update_idletasks()
+            self.root.update()
+        except tk.TclError:
+            pass
+        if getattr(self, "app", None) is not None and not self.app.closed:
+            self.app.close()
+
+    # ------------------------------------------------------------- helpers
+    @staticmethod
+    def _luminance(color: str) -> float:
+        value = color.lstrip("#")
+        channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [
+            c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+            for c in channels
+        ]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    def _contrast(self, first: str, second: str) -> float:
+        light, dark = sorted(
+            (self._luminance(first), self._luminance(second)), reverse=True
+        )
+        return (light + 0.05) / (dark + 0.05)
+
+    def _shell_texts(self) -> list[str]:
+        texts: list[str] = []
+
+        def collect(widget: tk.Misc) -> None:
+            for child in widget.winfo_children():
+                if isinstance(child, tk.Label):
+                    try:
+                        value = str(child.cget("text"))
+                    except tk.TclError:
+                        value = ""
+                    if value:
+                        texts.append(value)
+                collect(child)
+
+        collect(self.app.shell)
+        for window in self.root.winfo_children():
+            if isinstance(window, tk.Toplevel) and window.winfo_exists():
+                collect(window)
+        return texts
+
+    # --------------------------------------------------------------- tests
+    def test_public_facade_theme_tokens_and_accessibility_contrast(self) -> None:
+        import re
+
+        import mental_health_check.ui as ui
+        from mental_health_check.ui import icons, theme
+
+        for name in (
+            "APP_NAME",
+            "BRAND_OVERLINE",
+            "URGENT_HELP_TEXT",
+            "App",
+            "create_app",
+            "source_display_lines",
+            "PALETTES",
+            "THEME_NAMES",
+            "THEME_LABELS",
+            "FONT_SCALES",
+            "FONT_LABELS",
+            "DENSITY_SCALES",
+            "DENSITY_LABELS",
+            "SPACING",
+            "RADII",
+            "get_palette",
+        ):
+            self.assertTrue(hasattr(ui, name), f"missing public facade symbol {name}")
+        self.assertEqual(set(ui.THEME_NAMES), {"light", "dark", "high_contrast"})
+        self.assertEqual(ui.THEME_LABELS["dark"], "Obsidian Calm")
+        self.assertEqual(ui.THEME_LABELS["light"], "Warm Paper")
+        self.assertIn("high", ui.THEME_LABELS["high_contrast"].lower())
+        self.assertEqual(set(ui.FONT_SCALES), {"small", "normal", "large"})
+        self.assertEqual(set(ui.DENSITY_SCALES), {"compact", "default", "large"})
+        self.assertTrue(callable(theme.get_palette))
+        self.assertTrue(callable(getattr(icons, "draw_icon", None)))
+
+        color_tokens = (
+            "canvas", "rail", "surface", "surface_hover", "modal", "border",
+            "border_strong", "specular_top", "text_primary", "text_secondary",
+            "text_muted", "accent", "accent_tint", "warn", "crisis",
+        )
+        non_color_tokens = ("spacing", "radii", "fonts", "reduced_motion", "density")
+        hex_pattern = re.compile(r"^#[0-9A-Fa-f]{6}$")
+        for theme_name in ui.THEME_NAMES:
+            palette = ui.get_palette(theme_name)
+            with self.subTest(theme=theme_name):
+                self.assertEqual(palette.name, theme_name)
+                for token in color_tokens + non_color_tokens:
+                    self.assertTrue(
+                        hasattr(palette, token), f"{theme_name} missing token {token}"
+                    )
+                for token in color_tokens:
+                    value = str(getattr(palette, token))
+                    if token == "specular_top":
+                        self.assertTrue(
+                            hex_pattern.match(value)
+                            or value.lower().startswith("rgba(")
+                            or value.lower().startswith("#"),
+                            f"{theme_name}.{token} must be a color: {value!r}",
+                        )
+                    else:
+                        self.assertRegex(value, hex_pattern, f"{theme_name}.{token}")
+                self.assertGreaterEqual(
+                    self._contrast(palette.text_primary, palette.surface), 4.5,
+                    f"{theme_name}: primary text contrast",
+                )
+                self.assertGreaterEqual(
+                    self._contrast(palette.text_secondary, palette.surface), 4.5,
+                    f"{theme_name}: secondary text contrast",
+                )
+                self.assertGreaterEqual(
+                    self._contrast(palette.on_accent, palette.accent), 4.5,
+                    f"{theme_name}: accent button contrast",
+                )
+                # Legacy palette attributes remain available for existing callers.
+                for legacy in (
+                    "bg", "ink", "muted", "surface_alt", "accent_dark",
+                    "accent_hover", "accent_soft", "focus", "alert", "alert_bg",
+                ):
+                    self.assertTrue(hasattr(palette, legacy), f"missing legacy token {legacy}")
+                if theme_name == "high_contrast":
+                    self.assertGreaterEqual(
+                        self._contrast(palette.text_primary, palette.canvas), 7.0,
+                        "high contrast primary text on canvas must be AAA",
+                    )
+                    self.assertGreaterEqual(
+                        self._contrast(palette.text_primary, palette.surface), 7.0,
+                        "high contrast primary text on surface must be AAA",
+                    )
+
+    def test_default_is_obsidian_calm_and_all_three_themes_switch_live(self) -> None:
+        import mental_health_check.ui as ui
+
+        app = self.app
+        self.assertEqual(app.theme_name, "dark")
+        self.assertEqual(ui.THEME_LABELS[app.theme_name], "Obsidian Calm")
+        self.assertEqual(app.palette.name, "dark")
+
+        for theme_name in ("light", "high_contrast", "dark"):
+            with self.subTest(theme=theme_name):
+                app.apply_theme(theme_name)
+                self.root.update()
+                palette = app.palette
+                self.assertEqual(app.theme_name, theme_name)
+                self.assertEqual(palette.name, theme_name)
+                self.assertTrue(app.shell.winfo_exists())
+                shell_bg = str(app.shell.cget("bg")).lower()
+                self.assertIn(shell_bg, {palette.canvas.lower(), palette.bg.lower()})
+                self.assertIn("start_phq2", app.buttons)
+                start = app.buttons["start_phq2"]
+                self.assertEqual(str(start.cget("bg")).lower(), palette.accent.lower())
+                self.assertEqual(
+                    str(start.cget("fg")).lower(), palette.on_accent.lower()
+                )
+                # Navigation and the page canvas are rebuilt for the new tokens.
+                self.assertTrue(app.nav_buttons)
+                page = app.main.winfo_children()[0]
+                page_bg = str(page.cget("bg")).lower()
+                self.assertIn(page_bg, {palette.canvas.lower(), palette.bg.lower()})
+
+    def test_density_font_scaling_reduced_motion_and_viewport_geometry(self) -> None:
+        import mental_health_check.ui as ui
+        from mental_health_check.ui import theme
+
+        app = self.app
+        self.assertTrue(callable(getattr(app, "apply_density", None)))
+        for density in ("compact", "default", "large"):
+            with self.subTest(density=density):
+                app.apply_density(density)
+                self.root.update()
+                current = getattr(app, "density_name", None)
+                if current is None:
+                    current = getattr(app, "density", None)
+                self.assertEqual(current, density)
+        app.apply_density("default")
+        self.root.update()
+
+        def font_signature() -> tuple[str, ...]:
+            values = []
+            for value in app.fonts.values():
+                try:
+                    values.append(str(value.cget("size")))
+                except (AttributeError, tk.TclError):
+                    values.append(str(value))
+            return tuple(values)
+
+        app.apply_font_scale("normal")
+        self.root.update()
+        normal_sig = font_signature()
+        app.apply_font_scale("large")
+        self.root.update()
+        self.assertEqual(app.font_scale_name, "large")
+        large_sig = font_signature()
+        self.assertNotEqual(large_sig, normal_sig)
+        self.assertEqual(
+            str(app.buttons["start_phq2"].cget("font")) != "",
+            True,
+        )
+        app.apply_font_scale("small")
+        self.root.update()
+        self.assertEqual(app.font_scale_name, "small")
+        self.assertNotEqual(font_signature(), large_sig)
+        app.apply_font_scale("standard")
+        self.root.update()
+        self.assertIn(app.font_scale_name, {"normal", "standard"})
+        app.apply_font_scale("normal")
+        self.root.update()
+
+        self.assertTrue(callable(theme.scaled_fonts))
+        if hasattr(theme, "TOKENS"):
+            self.assertIn("reduced_motion", theme.TOKENS)
+
+        app.set_reduced_motion(True)
+        self.assertTrue(app.reduced_motion)
+        app.navigate("settings")
+        self.root.update()
+        app.navigate("home")
+        self.root.update()
+        app.set_reduced_motion(False)
+        self.assertFalse(app.reduced_motion)
+
+        previous_geometry = self.root.geometry()
+        try:
+            self.root.deiconify()
+            for geometry in ("1280x720", "2560x1440", "3840x2160"):
+                with self.subTest(geometry=geometry):
+                    width, height = (int(part) for part in geometry.split("x"))
+                    self.root.geometry(geometry)
+                    self.root.update_idletasks()
+                    self.root.update()
+                    self.assertTrue(app.shell.winfo_exists())
+                    self.assertGreater(app.shell.winfo_width(), 200)
+                    self.assertGreater(app.shell.winfo_height(), 200)
+                    self.assertLessEqual(app.shell.winfo_width(), width + 4)
+                    self.assertLessEqual(app.shell.winfo_height(), height + 4)
+                    self.assertGreater(app.canvas.winfo_width(), 100)
+                    self.assertGreater(app.canvas.winfo_height(), 100)
+                    for child in app.main.winfo_children():
+                        if isinstance(child, tk.Frame) and child.winfo_ismapped():
+                            self.assertGreaterEqual(child.winfo_width(), 0)
+                            self.assertGreaterEqual(child.winfo_height(), 0)
+        finally:
+            self.root.geometry(previous_geometry or "1100x760")
+            self.root.withdraw()
+            self.root.update()
+
+    def test_floating_toast_auto_dismisses_and_command_palette_shortcut(self) -> None:
+        import time
+
+        from mental_health_check.ui.widgets import controls
+
+        show_toast = getattr(controls, "show_toast", None)
+        self.assertTrue(callable(show_toast), "controls.show_toast is required")
+        message = "Visual toast confirmation"
+        show_toast(self.app, message, duration_ms=140)
+        self.root.update()
+        found = any(message in text for text in self._shell_texts())
+        widgets = getattr(self.app, "toast_widgets", None)
+        if isinstance(widgets, dict):
+            found = found or bool(widgets)
+        elif isinstance(widgets, (list, tuple, set)):
+            found = found or bool(widgets)
+        self.assertTrue(found, "toast did not render in the floating overlay")
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            self.root.update()
+            still_visible = any(message in text for text in self._shell_texts())
+            widgets = getattr(self.app, "toast_widgets", None)
+            if not still_visible:
+                break
+            time.sleep(0.03)
+        self.assertFalse(
+            any(message in text for text in self._shell_texts()),
+            "toast did not auto-dismiss",
+        )
+
+        # Palette shortcut and Escape close contract remain intact.
+        self.assertTrue(self.root.bind("<Control-k>"))
+        self.app.open_command_palette()
+        self.root.update()
+        self.assertIsNotNone(self.app.palette_window)
+        self.assertTrue(self.app.palette_window.bind("<Escape>"))
+        self.app._close_palette_window()
+        self.root.update()
+
+    def test_copyable_icd10_code_writes_clipboard_and_shows_feedback(self) -> None:
+        app = self.app
+        app.navigate("workbench")
+        self.root.update()
+        app.open_disorder("adhd")
+        self.root.update()
+        self.assertIsNotNone(app.dsm_code_label)
+        code_text = str(app.dsm_code_label.cget("text"))
+        code = code_text.replace("ICD-10-CM", "").strip().split()[0]
+        self.assertRegex(code, r"^[A-Z]\d{2}(\.\d+)?$")
+        self.root.clipboard_clear()
+        self.root.clipboard_append("sentinel")
+        self.root.update()
+
+        copied = False
+        for method_name in (
+            "copy_dsm_code",
+            "copy_icd_code",
+            "copy_dsm_icd_code",
+            "copy_code",
+        ):
+            method = getattr(app, method_name, None)
+            if callable(method):
+                method()
+                copied = True
+                break
+        if not copied:
+            candidates = [
+                key
+                for key in app.buttons
+                if "copy" in key.lower() and ("code" in key.lower() or "icd" in key.lower())
+            ]
+            if candidates:
+                app.buttons[candidates[0]].invoke()
+                copied = True
+        if not copied:
+            bindings = app.dsm_code_label.bind("<Button-1>")
+            if bindings:
+                copied = True
+        self.assertTrue(copied, "no copy action for the ICD-10-CM code pill")
+        self.root.update()
+        self.assertIn(code, self.root.clipboard_get())
+        feedback = " ".join(self._shell_texts()).lower()
+        status = ""
+        for attr in ("toast_text", "context_status_text"):
+            value = getattr(app, attr, None)
+            if value is not None:
+                try:
+                    status += " " + str(value.get())
+                except tk.TclError:
+                    pass
+        self.assertIn("copied", feedback + " " + status.lower())
+
 
 
 if __name__ == "__main__":

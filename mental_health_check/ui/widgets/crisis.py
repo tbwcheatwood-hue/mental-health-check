@@ -5,6 +5,8 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Any
 
+from .controls import TactileButton, rounded_polygon, token
+
 BANNER_TITLE = "Crisis & support"
 BANNER_BODY = (
     "A safety concern was endorsed. Do not wait for a score. "
@@ -28,6 +30,7 @@ def clear_crisis_banner(app: Any) -> None:
         "crisis_banner_body_label",
         "crisis_banner_detail_label",
         "crisis_banner_palette",
+        "crisis_banner_icon",
     ):
         if hasattr(app, attribute):
             setattr(app, attribute, None)
@@ -46,6 +49,7 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame | None:
         return None
     palette = app.palette
     existing = getattr(app, "crisis_banner_frame", None)
+    detail_text = "Reason: " + " ".join(reasons)
     if existing is not None:
         try:
             if (
@@ -54,7 +58,7 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame | None:
             ):
                 detail = getattr(app, "crisis_banner_detail_label", None)
                 if detail is not None and detail.winfo_exists():
-                    detail.configure(text="Reason: " + " ".join(reasons))
+                    detail.configure(text=detail_text)
                 buttons = getattr(app, "extra_buttons", {})
                 ack_button = buttons.get("acknowledge_crisis")
                 plan_button = buttons.get("banner_safety_plan")
@@ -69,51 +73,78 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame | None:
             pass
     clear_crisis_banner(app)
     slot = app.banner_slot
-    slot.configure(bg=palette.alert_bg)
+    alert_bg = token(palette, "alert_bg", "#3A1F1A")
+    alert_border = token(palette, "alert_border", "#8E4B3D")
+    alert = token(palette, "alert", "#ED7A6B")
+    slot.configure(bg=alert_bg)
     frame = tk.Frame(
         slot,
-        bg=palette.alert_bg,
+        bg=alert_bg,
         highlightthickness=1,
-        highlightbackground=palette.alert_border,
-        highlightcolor=palette.alert_border,
+        highlightbackground=alert_border,
+        highlightcolor=alert_border,
+        bd=0,
         padx=18,
         pady=12,
     )
     frame.pack(fill="x", padx=24, pady=(10, 0))
     app.crisis_banner_frame = frame
-    app.crisis_banner_palette = palette.alert_bg
+    app.crisis_banner_palette = alert_bg
 
-    row = tk.Frame(frame, bg=palette.alert_bg)
-    row.pack(fill="x")
-    left = tk.Frame(row, bg=palette.alert_bg)
+    # Left severity accent rail.
+    rail = tk.Frame(frame, bg=alert, width=4, bd=0)
+    rail.pack(side="left", fill="y", padx=(0, 14))
+
+    row = tk.Frame(frame, bg=alert_bg)
+    row.pack(side="left", fill="x", expand=True)
+    left = tk.Frame(row, bg=alert_bg)
     left.pack(side="left", fill="x", expand=True)
+
+    heading_row = tk.Frame(left, bg=alert_bg)
+    heading_row.pack(fill="x")
+    icon = tk.Canvas(
+        heading_row,
+        width=28,
+        height=28,
+        bg=alert_bg,
+        highlightthickness=0,
+        bd=0,
+        takefocus=0,
+    )
+    icon.pack(side="left", padx=(0, 8))
+    try:
+        rounded_polygon(icon, 1, 1, 27, 27, 8, fill=alert_bg, outline=alert, width=1)
+        icon.create_line(14, 7, 14, 15, fill=alert, width=2, capstyle=tk.ROUND)
+        icon.create_oval(13, 19, 15, 21, fill=alert, outline=alert)
+    except tk.TclError:
+        pass
+    app.crisis_banner_icon = icon
     tk.Label(
-        left,
+        heading_row,
         text=BANNER_TITLE,
-        font=app.fonts["h2"],
-        fg=palette.alert,
-        bg=palette.alert_bg,
+        font=getattr(app, "fonts", {}).get("h2", ("TkDefaultFont", 13, "bold")),
+        fg=alert,
+        bg=alert_bg,
         anchor="w",
-    ).pack(fill="x")
+    ).pack(side="left", fill="x")
     body_label = tk.Label(
         left,
         text=BANNER_BODY,
-        font=app.fonts["body_bold"],
-        fg=palette.ink,
-        bg=palette.alert_bg,
+        font=getattr(app, "fonts", {}).get("body_bold", ("TkDefaultFont", 10, "bold")),
+        fg=token(palette, "text_primary", palette.ink),
+        bg=alert_bg,
         anchor="w",
         justify="left",
         wraplength=420,
     )
     body_label.pack(fill="x", pady=(4, 2))
     app.crisis_banner_body_label = body_label
-    detail = "Reason: " + " ".join(reasons)
     detail_label = tk.Label(
         left,
-        text=detail,
-        font=app.fonts["small"],
-        fg=palette.ink,
-        bg=palette.alert_bg,
+        text=detail_text,
+        font=getattr(app, "fonts", {}).get("small", ("TkDefaultFont", 9)),
+        fg=token(palette, "text_secondary", palette.muted),
+        bg=alert_bg,
         anchor="w",
         justify="left",
         wraplength=420,
@@ -135,50 +166,28 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame | None:
 
     frame.bind("<Configure>", adjust_wrap, add="+")
 
-    actions = tk.Frame(row, bg=palette.alert_bg)
+    actions = tk.Frame(row, bg=alert_bg)
     actions.pack(side="right", anchor="n", padx=(12, 0))
-    ack = tk.Button(
+    ack = TactileButton(
         actions,
-        text="Acknowledge",
-        command=app.acknowledge_crisis,
-        font=app.fonts["button"],
-        relief="flat",
-        borderwidth=0,
-        highlightthickness=2,
-        takefocus=True,
-        cursor="hand2",
-        bg=palette.accent,
-        fg=palette.on_accent,
-        activebackground=palette.accent_hover,
-        activeforeground=palette.on_accent,
-        highlightbackground=palette.accent,
-        highlightcolor=palette.focus,
-        padx=14,
-        pady=8,
+        app,
+        "Acknowledge",
+        app.acknowledge_crisis,
+        kind="primary",
+        compact=True,
     )
     ack.pack(fill="x")
-    ack.bind("<Return>", lambda _event: app.acknowledge_crisis() or "break")
-    app.extra_buttons["acknowledge_crisis"] = ack
-    plan = tk.Button(
+    if hasattr(app, "extra_buttons") and isinstance(app.extra_buttons, dict):
+        app.extra_buttons["acknowledge_crisis"] = ack
+    plan = TactileButton(
         actions,
-        text="Open safety plan",
-        command=app.open_safety_plan,
-        font=app.fonts["button"],
-        relief="flat",
-        borderwidth=0,
-        highlightthickness=2,
-        takefocus=True,
-        cursor="hand2",
-        bg=palette.surface,
-        fg=palette.ink,
-        activebackground=palette.accent_soft,
-        activeforeground=palette.ink,
-        highlightbackground=palette.alert_border,
-        highlightcolor=palette.focus,
-        padx=14,
-        pady=8,
+        app,
+        "Open safety plan",
+        app.open_safety_plan,
+        kind="secondary",
+        compact=True,
     )
     plan.pack(fill="x", pady=(6, 0))
-    plan.bind("<Return>", lambda _event: app.open_safety_plan() or "break")
-    app.extra_buttons["banner_safety_plan"] = plan
+    if hasattr(app, "extra_buttons") and isinstance(app.extra_buttons, dict):
+        app.extra_buttons["banner_safety_plan"] = plan
     return frame

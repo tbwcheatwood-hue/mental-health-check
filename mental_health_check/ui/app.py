@@ -39,6 +39,63 @@ from .views import (
 from .widgets import crisis as crisis_widget
 from .widgets.charts import draw_severity_gauge
 
+try:  # Shared tactile widgets are supplied by the widgets package.
+    from .widgets import controls as control_widgets
+except ImportError:  # pragma: no cover - fallback for isolated module use
+    control_widgets = None  # type: ignore[assignment]
+
+try:
+    from . import icons as icon_lib
+except ImportError:  # pragma: no cover - fallback for isolated module use
+    icon_lib = None  # type: ignore[assignment]
+
+
+def _token(palette: Any, name: str, fallback: str | None = None) -> str:
+    """Read a design token with compatibility for older palette objects."""
+
+    value = getattr(palette, name, None)
+    if isinstance(value, str) and value:
+        return value
+    if fallback is not None:
+        return fallback
+    legacy = {
+        "canvas": "bg",
+        "rail": "surface_alt",
+        "surface_hover": "accent_soft_light",
+        "modal": "surface",
+        "text_primary": "ink",
+        "text_secondary": "muted",
+        "text_muted": "muted",
+        "accent_tint": "accent_soft",
+        "crisis": "alert",
+        "specular_top": "border",
+    }
+    return str(getattr(palette, legacy.get(name, name), palette.bg))
+
+
+def _draw_icon(
+    canvas: tk.Canvas, app: Any, name: str, x: int, y: int, *, size: int = 18,
+    color: str | None = None, tags: Any = None,
+) -> None:
+    color = color or _token(app.palette, "text_secondary")
+    drawer = getattr(icon_lib, "draw_icon", None) if icon_lib is not None else None
+    if callable(drawer):
+        try:
+            drawer(canvas, name, x, y, size=size, color=color, tags=tags)
+            return
+        except (tk.TclError, TypeError, ValueError):
+            pass
+    glyph = {
+        "home": "⌂", "screeners": "≡", "trends": "↗", "export": "⇩",
+        "safety": "✚", "settings": "⚙", "workbench": "§", "search": "⌕",
+        "shield": "◇", "lock": "▣", "copy": "⧉", "check": "✓", "info": "i",
+        "warning": "!", "close": "×", "sparkle": "✦", "moon": "◐", "sun": "○",
+    }.get(name, "·")
+    try:
+        canvas.create_text(x, y, text=glyph, fill=color, font=("TkDefaultFont", max(9, size - 4), "bold"), tags=tags)
+    except tk.TclError:
+        pass
+
 APP_NAME = "Mental Health Check"
 BRAND_OVERLINE = "PRIVATE  ·  OFFLINE  ·  ADULTS 18+"
 
@@ -280,11 +337,14 @@ class App:
         self._wheel_bound = False
 
         # ---------------------------------------------------- upgraded state
-        self.palette = get_palette("light")
+        self.palette = get_palette("dark")
         _apply_legacy_palette(self.palette)
-        self.theme_name = "light"
+        self.theme_name = "dark"
         self.font_scale_name = "normal"
+        self.density_name = "default"
         self.reduced_motion = False
+        self.toast_widgets: list[tk.Frame] = []
+        self._toast_after_ids: list[str] = []
         self.extra_buttons: dict[str, tk.Button] = {}
         self.nav_buttons: dict[str, tk.Button] = {}
         self._sidebar_collapsed = False
@@ -393,6 +453,11 @@ class App:
             ("Noto Serif", "Source Serif 4", "DejaVu Serif", "Liberation Serif", "Times"),
             sans,
         )
+        mono = _pick_font(
+            self.root,
+            ("JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"),
+            "TkFixedFont",
+        )
         self.fonts: dict[str, Any] = {
             "brand": (sans, 9, "bold"),
             "brand_title": (serif, 21, "bold"),
@@ -414,14 +479,21 @@ class App:
             "option_bold": (sans, 12, "bold"),
             "urgent_title": (serif, 20, "bold"),
             "urgent_big": (sans, 16, "bold"),
+            "eyebrow": (sans, 9, "bold"),
+            "metric": (sans, 13, "bold"),
+            "score": (sans, 22, "bold"),
+            "kbd": (mono, 9, "bold"),
+            "mono": (mono, 11),
+            "mono_small": (mono, 10),
+            "mono_bold": (mono, 11, "bold"),
         }
         self.fonts = scaled_fonts(self.fonts, FONT_SCALES.get(self.font_scale_name, 1.0))
 
     def _setup_root(self) -> None:
         self.root.title(APP_NAME)
         self.root.configure(bg=BG)
-        self.root.minsize(960, 680)
-        width, height = 1120, 760
+        self.root.minsize(1080, 680)
+        width, height = 1280, 800
         try:
             screen_w = self.root.winfo_screenwidth()
             screen_h = self.root.winfo_screenheight()
@@ -454,8 +526,8 @@ class App:
             arrowcolor=palette.accent,
             relief="flat",
             gripcount=0,
-            arrowsize=12,
-            width=10,
+            arrowsize=0,
+            width=8,
         )
         style.map(
             "Calm.Vertical.TScrollbar",
@@ -482,45 +554,65 @@ class App:
         )
 
     def _build_shell(self) -> None:
-        self.shell = tk.Frame(self.root, bg=self.palette.bg)
+        canvas_bg = _token(self.palette, "canvas", self.palette.bg)
+        self.shell = tk.Frame(self.root, bg=canvas_bg)
         self.shell.pack(fill="both", expand=True)
         self.shell.grid_rowconfigure(0, weight=0)
         self.shell.grid_rowconfigure(1, weight=0)
         self.shell.grid_rowconfigure(2, weight=1)
         self.shell.grid_columnconfigure(0, weight=1)
         self._build_masthead()
-        self.banner_slot = tk.Frame(self.shell, bg=self.palette.bg)
+        self.banner_slot = tk.Frame(self.shell, bg=canvas_bg)
         self.banner_slot.grid(row=1, column=0, sticky="ew")
         self._build_body()
+        self.toast_layer = tk.Frame(self.shell, bg=canvas_bg)
+        self.toast_layer.place(relx=1.0, rely=1.0, anchor="se", x=-22, y=-20)
+        try:
+            self.toast_layer.lift()
+        except tk.TclError:
+            pass
         self._update_crisis_banner()
         self._update_privacy_badge()
 
     def _build_masthead(self) -> None:
-        wrapper = tk.Frame(self.shell, bg=BG)
+        canvas_bg = _token(self.palette, "canvas", BG)
+        wrapper = tk.Frame(self.shell, bg=canvas_bg)
         wrapper.grid(row=0, column=0, sticky="ew")
+        # 1px top specular hairline and lower hairline frame the command bar.
+        tk.Frame(
+            wrapper, bg=_token(self.palette, "specular_top", BORDER), height=1
+        ).pack(side="top", fill="x")
         rule = tk.Frame(wrapper, bg=BORDER, height=1)
         rule.pack(side="bottom", fill="x")
-        header = tk.Frame(wrapper, bg=BG, padx=34, pady=13)
+        header = tk.Frame(wrapper, bg=canvas_bg, padx=24, pady=12)
         header.pack(fill="x")
 
-        brand = tk.Frame(header, bg=BG)
+        brand = tk.Frame(header, bg=canvas_bg)
         brand.pack(side="left", anchor="w")
+        mark = tk.Canvas(
+            brand, width=34, height=34, bg=canvas_bg, highlightthickness=0, bd=0
+        )
+        mark.pack(side="left", padx=(0, 10))
+        mark.create_oval(2, 2, 32, 32, fill=_token(self.palette, "accent_tint", SAGE), outline="")
+        _draw_icon(mark, self, "shield", 17, 17, size=17, color=TEAL)
+        brand_text = tk.Frame(brand, bg=canvas_bg)
+        brand_text.pack(side="left", anchor="w")
         tk.Label(
-            brand,
+            brand_text,
             text=BRAND_OVERLINE,
             font=self.fonts["brand"],
             fg=TEAL,
-            bg=BG,
+            bg=canvas_bg,
             anchor="w",
         ).pack(anchor="w")
         tk.Label(
-            brand,
+            brand_text,
             text=APP_NAME,
             font=self.fonts["brand_title"],
             fg=INK,
-            bg=BG,
+            bg=canvas_bg,
             anchor="w",
-        ).pack(anchor="w", pady=(2, 0))
+        ).pack(anchor="w", pady=(1, 0))
 
         self.reset_button = self._make_button(
             header, "Reset", self.reset, kind="secondary", key="reset", padx=16, pady=8
@@ -529,7 +621,8 @@ class App:
         layout.add_status_controls(self, header)
 
     def _build_body(self) -> None:
-        self.body = tk.Frame(self.shell, bg=BG)
+        canvas_bg = _token(self.palette, "canvas", BG)
+        self.body = tk.Frame(self.shell, bg=canvas_bg)
         self.body.grid(row=2, column=0, sticky="nsew")
         self.body.grid_rowconfigure(0, weight=1)
         self.body.grid_columnconfigure(0, weight=0)
@@ -538,15 +631,15 @@ class App:
 
         layout.build_sidebar(self, self.body)
 
-        self.main_wrap = tk.Frame(self.body, bg=BG)
+        self.main_wrap = tk.Frame(self.body, bg=canvas_bg)
         self.main_wrap.grid(row=0, column=1, sticky="nsew")
         self.main_wrap.grid_rowconfigure(0, weight=1)
         self.main_wrap.grid_columnconfigure(0, weight=1)
         # Reserve the scrollbar gutter so showing or hiding it does not reflow text.
-        self.main_wrap.grid_columnconfigure(1, minsize=18)
+        self.main_wrap.grid_columnconfigure(1, minsize=14)
 
         self.canvas = tk.Canvas(
-            self.main_wrap, bg=BG, highlightthickness=0, borderwidth=0, takefocus=False
+            self.main_wrap, bg=canvas_bg, highlightthickness=0, borderwidth=0, takefocus=False
         )
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.scrollbar = ttk.Scrollbar(
@@ -555,14 +648,14 @@ class App:
             command=self.canvas.yview,
             style="Calm.Vertical.TScrollbar",
         )
-        self.scrollbar.grid(row=0, column=1, sticky="ns", padx=(2, 6), pady=(16, 16))
+        self.scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=(16, 16))
         self._scrollbar_visible = True
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
 
-        self.main = tk.Frame(self.canvas, bg=BG)
+        self.main = tk.Frame(self.canvas, bg=canvas_bg)
         self._wrap_bind_id = None
         self._canvas_window = self.canvas.create_window(
-            (0, 0), window=self.main, anchor="nw"
+            (0, 0), window=self.main, anchor="n", width=860
         )
         self.main.bind("<Configure>", self._on_main_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
@@ -572,61 +665,62 @@ class App:
         self._build_urgent_panel()
 
     def _build_urgent_panel(self) -> None:
+        palette = self.palette
         panel = tk.Frame(
             self.body,
-            bg=URGENT_BG,
+            bg=palette.urgent_bg,
             highlightthickness=1,
-            highlightbackground=URGENT_BORDER,
-            highlightcolor=URGENT_BORDER,
-            padx=20,
-            pady=18,
-            width=296,
+            highlightbackground=palette.urgent_border,
+            highlightcolor=palette.urgent_border,
+            padx=18,
+            pady=16,
+            width=288,
         )
-        panel.grid(row=0, column=2, sticky="new", padx=(2, 24), pady=(28, 24))
+        panel.grid(row=0, column=2, sticky="new", padx=(2, 22), pady=(24, 24))
         self.urgent_help_frame = panel
         labels: list[tk.Label] = []
 
         def add_label(text: str, pady: Any = 0, **kwargs: Any) -> tk.Label:
-            label = tk.Label(panel, text=text, bg=URGENT_BG, justify="left", anchor="w", **kwargs)
+            label = tk.Label(panel, text=text, bg=palette.urgent_bg, justify="left", anchor="w", **kwargs)
             label.pack(fill="x", pady=pady)
             labels.append(label)
             return label
 
-        accent = tk.Frame(panel, bg=self.palette.urgent_title, height=4, width=40)
+        accent = tk.Frame(panel, bg=palette.urgent_title, height=3, width=36)
         accent.pack(anchor="w", pady=(0, 10))
         accent.pack_propagate(False)
-        add_label("Urgent help", font=self.fonts["urgent_title"], fg=AMBER_DARK)
+        add_label("Urgent help", font=self.fonts["urgent_title"], fg=palette.urgent_title)
         add_label(
             "Do not wait for a score.",
             font=self.fonts["body_bold"],
-            fg=AMBER_DARK,
+            fg=palette.urgent_title,
             pady=(10, 2),
         )
         add_label(
             "Neither questionnaire assesses immediate safety.",
             font=self.fonts["body"],
-            fg=AMBER_BODY,
+            fg=palette.urgent_body,
             wraplength=244,
         )
-        divider = tk.Frame(panel, bg=URGENT_BORDER, height=1)
+        divider = tk.Frame(panel, bg=palette.urgent_border, height=1)
         divider.pack(fill="x", pady=12)
-        add_label("United States", font=self.fonts["overline"], fg=AMBER_DARK)
+        add_label("United States", font=self.fonts["overline"], fg=palette.urgent_title)
         add_label(
             "Call or text 988",
             font=self.fonts["urgent_big"],
             fg=INK,
             pady=(8, 0),
         )
-        add_label("For crisis support.", font=self.fonts["body"], fg=AMBER_BODY)
+        add_label("For crisis support.", font=self.fonts["body"], fg=palette.urgent_body)
         add_label("Call 911", font=self.fonts["urgent_big"], fg=INK, pady=(12, 0))
         add_label(
-            "For immediate physical danger.", font=self.fonts["body"], fg=AMBER_BODY
+            "For immediate physical danger.", font=self.fonts["body"], fg=palette.urgent_body
         )
         add_label(
             "These are U.S. numbers. Outside the United States, contact your local "
             "emergency or crisis service.",
             font=self.fonts["small"],
-            fg=AMBER_BODY,
+            fg=palette.urgent_body,
             wraplength=244,
             pady=(14, 0),
         )
@@ -644,6 +738,30 @@ class App:
         pady: int = 10,
         anchor: str = "center",
     ) -> tk.Button:
+        shared = getattr(control_widgets, "make_button", None) if control_widgets is not None else None
+        if callable(shared):
+            try:
+                button = shared(
+                    parent,
+                    self,
+                    text,
+                    command,
+                    kind=kind,
+                    key=key,
+                    compact=False,
+                    icon=None,
+                    padx=padx,
+                    pady=pady,
+                    anchor=anchor,
+                )
+                setattr(button, "_calm_kind", kind)
+                if not button.bind("<Return>"):
+                    button.bind("<Return>", lambda _event, b=button: self._activate_button(b))
+                if key is not None and self.buttons.get(key) is not button:
+                    self.buttons[key] = button
+                return button  # type: ignore[return-value]
+            except (TypeError, AttributeError, tk.TclError):
+                pass
         button = tk.Button(
             parent,
             text=text,
@@ -736,7 +854,7 @@ class App:
         self._style_button(button, kind, enabled)
 
     def _make_page(self) -> tk.Frame:
-        page = tk.Frame(self.main, bg=BG, padx=32, pady=18)
+        page = tk.Frame(self.main, bg=BG, padx=30, pady=22)
         page.pack(fill="both", expand=True)
         return page
 
@@ -789,8 +907,31 @@ class App:
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
         try:
-            self.canvas.itemconfigure(self._canvas_window, width=event.width)
+            width = max(320, int(event.width))
+            measure = min(width, 860)
+            x = max(0, (width - measure) // 2)
+            self.canvas.coords(self._canvas_window, x, 0)
+            self.canvas.itemconfigure(self._canvas_window, width=measure)
+            self._draw_canvas_atmosphere(width, max(1, int(event.height)))
             self._update_scrollbar_visibility()
+        except (tk.TclError, ValueError):
+            pass
+
+    def _draw_canvas_atmosphere(self, width: int, height: int) -> None:
+        """Draw a barely visible dot grid in the canvas gutters."""
+
+        try:
+            self.canvas.delete("atmosphere")
+            if self.reduced_motion:
+                return
+            dot = _token(self.palette, "border", BORDER)
+            step = 56
+            for y in range(28, height, step):
+                for x in range(28, width, step):
+                    self.canvas.create_oval(
+                        x, y, x + 1, y + 1, fill=dot, outline="", tags="atmosphere"
+                    )
+            self.canvas.tag_lower("atmosphere")
         except tk.TclError:
             pass
 
@@ -1010,13 +1151,24 @@ class App:
         self._refresh_nav_highlight()
         self._bind_focus_scroll(self.main)
         try:
-            self.canvas.update_idletasks()
+            self._suppress_option_events = True
+            try:
+                self.canvas.update_idletasks()
+            finally:
+                self._suppress_option_events = False
             self.canvas.configure(scrollregion=self.canvas.bbox("all"))
             self._update_scrollbar_visibility()
             self.canvas.yview_moveto(0)
         except tk.TclError:
             pass
         self._normalize_page_wraps()
+        try:
+            width = max(1, int(self.canvas.winfo_width()))
+            height = max(1, int(self.canvas.winfo_height()))
+            if width > 1:
+                self._on_canvas_configure(SimpleNamespace(width=width, height=height))
+        except (tk.TclError, ValueError):
+            pass
         self._schedule_pending_focus()
 
     def _normalize_page_wraps(self) -> None:
@@ -1156,6 +1308,7 @@ class App:
             pady=12,
         )
         privacy.pack(fill="x", pady=(16, 18))
+        tk.Frame(privacy, bg=TEAL, height=2).pack(fill="x", pady=(0, 10))
         head = tk.Label(
             privacy,
             text=PRIVACY_HEADING,
@@ -1197,6 +1350,7 @@ class App:
             screen_cards.append(card)
             padx = (0, 8) if index == 0 else (8, 0)
             card.grid(row=0, column=index, sticky="nsew", padx=padx)
+            tk.Frame(card, bg=TEAL, height=2).pack(fill="x")
             inner = tk.Frame(card, bg=SURFACE, padx=20, pady=18)
             inner.pack(fill="both", expand=True)
             inner.grid_columnconfigure(0, weight=1)
@@ -1380,6 +1534,28 @@ class App:
             justify="left",
         ).pack(fill="x", pady=(2, 0))
 
+        answers = self.session.answers
+        active = active_question_numbers(instrument, answers)
+        answered_count = sum(1 for value in answers.values() if value is not None)
+        visible_questions = [
+            q for q in instrument.questions if q.number in active
+        ]
+        progress = tk.Canvas(
+            page, height=6, bg=BG, highlightthickness=0, bd=0
+        )
+        progress.pack(fill="x", pady=(12, 0))
+        try:
+            progress.create_line(
+                3, 3, 600, 3, fill=SAGE, width=4, capstyle="round"
+            )
+            fraction = (answered_count / max(1, len(visible_questions)))
+            if fraction > 0:
+                progress.create_line(
+                    3, 3, 3 + (597 * fraction), 3, fill=TEAL, width=4, capstyle="round"
+                )
+        except tk.TclError:
+            pass
+
         stem = tk.Label(
             page,
             text=instrument.question_stem,
@@ -1394,11 +1570,10 @@ class App:
         stem.pack(fill="x", pady=(18, 0))
         self._responsive_wrap(stem, page, margin=66)
 
-        answers = self.session.answers
-        active = active_question_numbers(instrument, answers)
         for index, question in enumerate(
             q for q in instrument.questions if q.number in active
         ):
+            current = answers.get(question.number)
             card = tk.Frame(
                 page,
                 bg=SURFACE,
@@ -1407,6 +1582,7 @@ class App:
                 highlightcolor=BORDER,
             )
             card.pack(fill="x", pady=(16 if index == 0 else 12, 0))
+            tk.Frame(card, bg=TEAL if current is not None else BORDER, height=2).pack(fill="x")
             inner = tk.Frame(card, bg=SURFACE, padx=18, pady=13)
             inner.pack(fill="x")
 
@@ -1509,8 +1685,10 @@ class App:
                         text=f"{'●' if selected else '○'}  {option.label}",
                         variable=var,
                         value=option.value,
-                        command=lambda number=question.number, value=option.value: self.select_answer(
-                            number, value
+                        command=lambda number=question.number, value=option.value: (
+                            None
+                            if getattr(self, "_suppress_option_events", False)
+                            else self.select_answer(number, value)
                         ),
                         indicatoron=False,
                         anchor="w",
@@ -1533,6 +1711,14 @@ class App:
                         padx=12,
                         pady=8,
                     )
+                    radio.bind(
+                        "<Enter>",
+                        lambda _e=None, w=radio: w.configure(bg=SAGE_LIGHT) if str(w.cget("state")) != "disabled" else None,
+                    )
+                    radio.bind(
+                        "<Leave>",
+                        lambda _e=None, w=radio: w.configure(bg=SAGE_SELECTED if selected else SURFACE),
+                    )
                     row, column = divmod(option_index, 2)
                     radio.grid(
                         row=row,
@@ -1542,12 +1728,23 @@ class App:
                         pady=(0, 6) if row < len(options) // 2 else 0,
                     )
                     for key, delta in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
-                        radio.bind(
-                            key,
-                            lambda _event, num=question.number, idx=option_index, step=delta: self._on_option_arrow(
-                                num, idx, step
-                            ),
-                        )
+                        def arrow_handler(
+                            _event: tk.Event | None = None,
+                            num: int = question.number,
+                            idx: int = option_index,
+                            step: int = delta,
+                            widget: tk.Radiobutton = radio,
+                        ) -> str:
+                            if _event is None:
+                                return "break"
+                            try:
+                                if self.root.focus_get() is not widget:
+                                    return "break"
+                            except (tk.TclError, KeyError):
+                                pass
+                            return self._on_option_arrow(num, idx, step)
+
+                        radio.bind(key, arrow_handler)
                     if option_index < 9:
                         def choose_digit(
                             _event: tk.Event,
@@ -1555,6 +1752,13 @@ class App:
                             choice: int = option.value,
                             widget: tk.Radiobutton = radio,
                         ) -> str:
+                            if _event is None:
+                                return "break"
+                            try:
+                                if self.root.focus_get() is not widget:
+                                    return "break"
+                            except (tk.TclError, KeyError):
+                                pass
                             self.select_answer(num, choice)
                             try:
                                 widget.focus_set()
@@ -1662,7 +1866,7 @@ class App:
         )
         card.pack(fill="x", pady=(10, 0))
         self.result_card = card
-        accent = tk.Frame(card, bg=RESULT_ACCENT, height=5)
+        accent = tk.Frame(card, bg=RESULT_ACCENT, height=4)
         accent.pack(fill="x")
         inner = tk.Frame(card, bg=RESULT_BG, padx=24, pady=22)
         inner.pack(fill="x")
@@ -2430,6 +2634,7 @@ class App:
         self._show_calculation = False
         self._show_source = False
         self._state_generation += 1
+        self.clear_toasts()
         self._close_palette_window()
         if self._bg_after_id is not None:
             try:
@@ -2582,22 +2787,14 @@ class App:
     def _refresh_nav_highlight(self) -> None:
         if not getattr(self, "nav_buttons", None):
             return
+        refresh = getattr(layout, "refresh_sidebar", None)
+        if callable(refresh):
+            refresh(self)
+            return
         screen_to_nav = {
-            "home": "overview",
-            "question": "screeners",
-            "result": "screeners",
-            "screeners": "screeners",
-            "cross_cutting": "screeners",
-            "cross_cutting_result": "screeners",
-            "whodas": "screeners",
-            "whodas_result": "screeners",
-            "stressors": "screeners",
-            "cultural": "screeners",
-            "workbench": "workbench",
-            "trends": "trends",
-            "export": "export",
-            "safety": "safety",
-            "settings": "settings",
+            "home": "overview", "question": "screeners", "result": "screeners",
+            "screeners": "screeners", "workbench": "workbench", "trends": "trends",
+            "export": "export", "safety": "safety", "settings": "settings",
         }
         active = screen_to_nav.get(self.screen, "overview")
         palette = self.palette
@@ -2654,11 +2851,11 @@ class App:
         if not hasattr(self, "privacy_badge_text"):
             return
         if self.store.mode == "ephemeral":
-            text = "Ephemeral session · nothing saved"
+            text = "Ephemeral • Zero Disk"
         elif self.store.unlocked:
-            text = "Encrypted vault · unlocked"
+            text = "Encrypted Vault • Unlocked"
         else:
-            text = "Encrypted vault · locked"
+            text = "Encrypted Vault • Locked"
         try:
             self.privacy_badge_text.set(text)
         except tk.TclError:
@@ -2735,6 +2932,7 @@ class App:
         if self.closed:
             return
         self._state_generation += 1
+        self.clear_toasts()
         self._close_palette_window()
         try:
             self._unbind_mousewheel()
@@ -3345,10 +3543,16 @@ class App:
             justify="left",
             wraplength=620,
         ).pack(fill="x")
-        progress = tk.Frame(page, bg=SAGE, height=8)
+        progress = tk.Canvas(page, height=8, bg=BG, highlightthickness=0, bd=0)
         progress.pack(fill="x", pady=(8, 12))
-        filled = tk.Frame(progress, bg=TEAL, height=8)
-        filled.place(relwidth=(index + 1) / len(questions), relheight=1.0)
+        try:
+            progress.create_line(3, 4, 600, 4, fill=SAGE, width=4, capstyle="round")
+            progress.create_line(
+                3, 4, 3 + (597 * (index + 1) / max(1, len(questions))), 4,
+                fill=TEAL, width=4, capstyle="round",
+            )
+        except tk.TclError:
+            pass
 
         stem = tk.Label(page, text=instrument.question_stem, font=self.fonts["prompt"], fg=INK, bg=BG, anchor="w", justify="left", wraplength=620)
         stem.pack(fill="x", pady=(0, 8))
@@ -3912,6 +4116,18 @@ class App:
             answers = self._dsm_work(self.dsm_selected).get("answers", {})
         for reason in self._endorsed_risk_reasons(disorder, answers or {}):
             self.trigger_crisis(reason)
+
+    def copy_dsm_icd_code(self) -> str:
+        """Copy the active disorder's ICD-10-CM code and confirm with a toast."""
+        evaluation = self.evaluate_current_dsm()
+        code = str(getattr(evaluation, "icd10_code", "") or "") if evaluation is not None else ""
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(code)
+        except tk.TclError:
+            pass
+        self.show_toast(f"Copied ICD-10-CM code {code}".strip() if code else "No ICD-10-CM code available")
+        return code
 
     def add_dsm_to_summary(self) -> None:
         if self.closed or not self.dsm_selected:
@@ -4609,9 +4825,23 @@ class App:
         _apply_legacy_palette(new_palette)
         self._setup_fonts()
         self._rebuild_shell()
+        self._broadcast_theme_change()
         if persist:
             self._save_session_preferences()
         return True
+
+    def _broadcast_theme_change(self) -> None:
+        """Notify optional shared widgets that the palette changed."""
+
+        for widget in list(self.buttons.values()) + list(self.nav_buttons.values()):
+            refresh = getattr(widget, "refresh_theme", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except tk.TclError:
+                    pass
+        self._refresh_nav_highlight()
+        self._update_privacy_badge()
 
     def apply_theme(self, name: str) -> None:
         if self.closed:
@@ -4634,13 +4864,94 @@ class App:
             self._retint_widget(child, mapping)
 
     def apply_font_scale(self, name: str) -> None:
+        if name == "standard":
+            name = "normal"
         if self.closed or name not in FONT_SCALES:
             return
         self._apply_appearance(self.theme_name, name, persist=True)
 
+    def apply_density(self, name: str) -> None:
+        if self.closed:
+            return
+        aliases = {"small": "compact", "normal": "default", "large": "large"}
+        name = aliases.get(name, name)
+        if name not in ("compact", "default", "large"):
+            return
+        self.density_name = name
+        self._rebuild_shell()
+        self._broadcast_theme_change()
+        self._save_session_preferences()
+
     def set_reduced_motion(self, value: bool) -> None:
         self.reduced_motion = bool(value)
         self._save_session_preferences()
+        try:
+            if self.screen == "settings":
+                self.render()
+        except tk.TclError:
+            pass
+
+    def clear_toasts(self) -> None:
+        for after_id in list(self._toast_after_ids):
+            try:
+                self.root.after_cancel(after_id)
+            except tk.TclError:
+                pass
+        self._toast_after_ids.clear()
+        for widget in list(self.toast_widgets):
+            try:
+                if widget.winfo_exists():
+                    widget.destroy()
+            except tk.TclError:
+                pass
+        self.toast_widgets.clear()
+
+    def show_toast(self, message: str, *, kind: str = "info", duration_ms: int = 2200) -> None:
+        """Show a calm floating pill toast in the bottom-right corner."""
+
+        if self.closed or not str(message).strip():
+            return
+        layer = getattr(self, "toast_layer", None)
+        if layer is None:
+            return
+        palette = self.palette
+        surface = palette.alert_bg if kind == "error" else palette.surface
+        ink = palette.alert if kind == "error" else palette.ink
+        border = palette.alert_border if kind == "error" else palette.border_strong
+        pill = tk.Frame(
+            layer,
+            bg=surface,
+            highlightthickness=1,
+            highlightbackground=border,
+            padx=14,
+            pady=8,
+        )
+        pill.pack(fill="x", pady=(6, 0))
+        tk.Label(
+            pill,
+            text=str(message),
+            font=self.fonts["small_bold"],
+            fg=ink,
+            bg=surface,
+            anchor="w",
+            justify="left",
+        ).pack(side="left")
+        self.toast_widgets.append(pill)
+        delay = 120 if self.reduced_motion else max(400, int(duration_ms))
+        try:
+            after_id = self.root.after(delay, lambda p=pill: self._dismiss_toast(p))
+            self._toast_after_ids.append(after_id)
+        except tk.TclError:
+            pass
+
+    def _dismiss_toast(self, widget: tk.Frame) -> None:
+        try:
+            if widget.winfo_exists():
+                widget.destroy()
+        except tk.TclError:
+            pass
+        if widget in self.toast_widgets:
+            self.toast_widgets.remove(widget)
 
     def toggle_dark_mode(self) -> None:
         self.apply_theme("light" if self.theme_name == "dark" else "dark")
@@ -4652,6 +4963,7 @@ class App:
                     {
                         "theme": self.theme_name,
                         "font_scale": self.font_scale_name,
+                        "density": self.density_name,
                         "reduced_motion": self.reduced_motion,
                     },
                     save=False,
@@ -4742,6 +5054,10 @@ class App:
             self.reduced_motion = settings["reduced_motion"]
         theme_name = str(settings.get("theme") or self.theme_name)
         font_scale = str(settings.get("font_scale") or self.font_scale_name)
+        density = str(settings.get("density") or self.density_name)
+        if density not in ("compact", "default", "large"):
+            density = self.density_name
+        self.density_name = density
         appearance_changed = False
         if theme_name in ("light", "dark", "high_contrast") and font_scale in FONT_SCALES:
             if theme_name != self.theme_name or font_scale != self.font_scale_name:
