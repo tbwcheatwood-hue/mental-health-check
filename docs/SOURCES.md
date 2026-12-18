@@ -35,19 +35,39 @@ Checked against the sources below on 2026-12-18.
 - URLs are printed inside the app's "View source" panel. The app does not open
   a browser, fetch a page, or send answers anywhere.
 
+## Original structured reference material
+
+The files `mental_health_check/data/dsm_schemas.json` and
+`mental_health_check/data/cross_cutting.json` are original preparation aids
+written for this app. They contain plain-language summaries, checkbox and count
+rules, status gates, differential discussion prompts, context notes, and
+plain-language Stage 1/functioning items. They are not copied from a manual and
+are not a diagnostic authority. The schema carries a non-diagnostic notice, and
+the evaluator never presents output as a diagnosis. ICD-10-CM codes are shown
+for recording format only; verify codes against current official code sources
+for billing or records.
+
 ## What the app does not use
 
-- **DSM-5-TR:** background context only. The attached PDF is not copied, read
-  by the app, shipped, or used as a scoring engine or content bundle. No
-  diagnostic criteria are included. The app does not imply endorsement by the
-  American Psychiatric Association.
-- **No invented questionnaire:** diagnostic criteria are not turned into
-  yes/no questions, and PHQ-9/GAD-7 items are not added.
-- **No severity, percentage, diagnosis, or ranking:** the result is the sum
-  (0-6) and whether it is at or above the follow-up threshold.
-- **No AI or model:** scoring is fixed integer addition.
+- **DSM-5-TR:** background context only. The attached PDF and its attachment
+  folder are not copied, read by the app, shipped in the repository or
+  installed app, or used as a scoring engine or content bundle. No diagnostic
+  criteria are copied from it. The app does not imply endorsement by the
+  American Psychiatric Association. A user may optionally link a path to their
+  own local PDF for personal page references, and the app writes only a small
+  local JSON index after an explicit save action.
+- **No invented questionnaire:** diagnostic rules are not turned into a
+  self-administered yes/no diagnostic interview; the structured workbench is an
+  explicit reference and evaluation prep aid, checked item by item with
+  missing answers never counted as met, and PHQ-9/GAD-7 items are not added.
+- **No severity, percentage, diagnosis, or ranking in screener results:** the
+  PHQ-2 and GAD-2 results are the sum (0-6) and whether it is at or above the
+  follow-up threshold. The workbench's mild/moderate/severe-style specifier
+  labels are reference vocabulary for clinician discussion, not a diagnosis
+  issued by the app.
+- **No AI or model:** scoring and evaluation are fixed local logic.
 
 ## Release requirement
 
-A qualified clinician must review the wording, score interpretation, and
-urgent-help flow before this app is released to the public.
+A qualified clinician must review the wording, score interpretation, reference
+checklists, and urgent-help flow before this app is released to the public.

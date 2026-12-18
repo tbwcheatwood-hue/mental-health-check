@@ -1,0 +1,202 @@
+{
+  "meta": {
+    "title": "Cross-cutting symptom check",
+    "version": "1.0",
+    "notice": "Original plain-language items modeled on the 13-domain cross-cutting screening approach. Not a diagnostic interview. Not a substitute for clinical assessment.",
+    "timeframe": "Over the last 2 weeks, how often have you been bothered by each item?",
+    "scale": ["Not at all", "A little", "Somewhat", "Quite a bit", "Very much"],
+    "score_range": [0, 4],
+    "elevated_item_threshold": 2
+  },
+  "domains": [
+    {
+      "id": "depression",
+      "name": "Depression",
+      "short_name": "Depression",
+      "threshold": 2,
+      "notice": "Consider a validated depression screener and clinical follow-up.",
+      "recommended_screeners": ["phq2"],
+      "items": [
+        {"id": "dep_1", "text": "Little interest or pleasure in things I usually enjoy."},
+        {"id": "dep_2", "text": "Feeling down, low or hopeless."}
+      ]
+    },
+    {
+      "id": "anger",
+      "name": "Anger",
+      "short_name": "Anger",
+      "threshold": 2,
+      "notice": "Anger can affect safety and relationships. Discuss it with a clinician.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "ang_1", "text": "Irritability or short temper."},
+        {"id": "ang_2", "text": "Angry outbursts or difficulty calming down."}
+      ]
+    },
+    {
+      "id": "mania",
+      "name": "Mania",
+      "short_name": "Mania",
+      "threshold": 2,
+      "notice": "Sleep, energy and mood shifts need clinical review to distinguish bipolar presentations.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "man_1", "text": "Feeling unusually energetic or needing much less sleep."},
+        {"id": "man_2", "text": "Racing thoughts, talking much more, or starting many plans."}
+      ]
+    },
+    {
+      "id": "anxiety",
+      "name": "Anxiety",
+      "short_name": "Anxiety",
+      "threshold": 2,
+      "notice": "Consider a validated anxiety screener and clinical follow-up.",
+      "recommended_screeners": ["gad2"],
+      "items": [
+        {"id": "anx_1", "text": "Feeling nervous, anxious or on edge."},
+        {"id": "anx_2", "text": "Worry I cannot stop or control."}
+      ]
+    },
+    {
+      "id": "somatic",
+      "name": "Somatic Symptoms",
+      "short_name": "Somatic",
+      "threshold": 2,
+      "notice": "Body symptoms need medical assessment; discuss persistent symptoms with a clinician.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "som_1", "text": "Stomach, back or other body pain."},
+        {"id": "som_2", "text": "Feeling dizzy, faint or unwell without a clear cause."}
+      ]
+    },
+    {
+      "id": "suicidal_ideation",
+      "name": "Suicidal Ideation",
+      "short_name": "Suicidal ideation",
+      "threshold": 0,
+      "notice": "Any thought of self-harm needs direct safety attention. Use the crisis banner and safety plan.",
+      "recommended_screeners": [],
+      "risk": true,
+      "items": [
+        {"id": "sui_1", "text": "Thoughts that I would be better off dead or of hurting myself.", "risk": true},
+        {"id": "sui_2", "text": "Thoughts of ending my life.", "risk": true}
+      ]
+    },
+    {
+      "id": "psychosis",
+      "name": "Psychosis",
+      "short_name": "Psychosis",
+      "threshold": 2,
+      "notice": "Unusual experiences need clinical review and a medical check.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "psy_1", "text": "Hearing or seeing things others do not sense.", "risk": true},
+        {"id": "psy_2", "text": "Strong beliefs others find unusual, or feeling watched or controlled."}
+      ]
+    },
+    {
+      "id": "sleep",
+      "name": "Sleep Problems",
+      "short_name": "Sleep",
+      "threshold": 2,
+      "notice": "Persistent sleep problems affect mood and health. Discuss them with a clinician.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "slp_1", "text": "Trouble falling or staying asleep."},
+        {"id": "slp_2", "text": "Sleeping too much or feeling unrested."}
+      ]
+    },
+    {
+      "id": "memory",
+      "name": "Memory",
+      "short_name": "Memory",
+      "threshold": 2,
+      "notice": "Memory changes need clinical assessment, especially when recent or worsening.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "mem_1", "text": "Difficulty remembering recent events or information."},
+        {"id": "mem_2", "text": "Trouble finding words or following conversations."}
+      ]
+    },
+    {
+      "id": "repetitive_thoughts",
+      "name": "Repetitive Thoughts and Behaviors",
+      "short_name": "Repetitive thoughts",
+      "threshold": 2,
+      "notice": "Repeated unwanted thoughts or rituals need clinical review.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "rep_1", "text": "Unwanted repeated thoughts or images."},
+        {"id": "rep_2", "text": "Repeated actions or rituals to reduce worry, or skin or hair pulling."}
+      ]
+    },
+    {
+      "id": "dissociation",
+      "name": "Dissociation",
+      "short_name": "Dissociation",
+      "threshold": 2,
+      "notice": "Detachment or memory gaps need clinical review and a safety check.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "dis_1", "text": "Feeling detached from myself, my body or surroundings."},
+        {"id": "dis_2", "text": "Gaps in memory I cannot explain."}
+      ]
+    },
+    {
+      "id": "personality",
+      "name": "Personality Functioning",
+      "short_name": "Personality functioning",
+      "threshold": 2,
+      "notice": "Long-standing patterns in close relationships and identity are best explored with a clinician.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "per_1", "text": "My sense of self or what I want feels unstable."},
+        {"id": "per_2", "text": "Close relationships are often intense, unstable or painful."}
+      ]
+    },
+    {
+      "id": "substance",
+      "name": "Substance Use",
+      "short_name": "Substance use",
+      "threshold": 2,
+      "notice": "Substance use is worth discussing openly with a clinician.",
+      "recommended_screeners": [],
+      "items": [
+        {"id": "sub_1", "text": "Using alcohol or drugs more than I planned."},
+        {"id": "sub_2", "text": "Use has caused problems at work, school, home or with health."}
+      ]
+    }
+  ],
+  "whodas": {
+    "title": "Daily functioning check",
+    "notice": "A brief screening-style functional impact check modeled on WHODAS 2.0 domains. It is not the official WHODAS 2.0 instrument or scoring.",
+    "timeframe": "Over the last 30 days, how much difficulty did you have with each item?",
+    "scale": ["None", "Mild", "Moderate", "Severe", "Extreme or cannot do"],
+    "score_range": [0, 4],
+    "impairment_threshold": 25,
+    "domains": [
+      {"id": "cognition", "name": "Cognition", "items": [{"id": "cog_1", "text": "Concentrating on a task for ten minutes."}, {"id": "cog_2", "text": "Remembering to do important daily tasks."}]},
+      {"id": "mobility", "name": "Mobility", "items": [{"id": "mob_1", "text": "Standing for long periods or walking a distance."}, {"id": "mob_2", "text": "Moving around inside or outside the home."}]},
+      {"id": "self_care", "name": "Self-care", "items": [{"id": "self_1", "text": "Washing, dressing or eating without help."}, {"id": "self_2", "text": "Managing health routines or medication as needed."}]},
+      {"id": "getting_along", "name": "Getting along", "items": [{"id": "get_1", "text": "Getting along with people close to me."}, {"id": "get_2", "text": "Keeping friendships or making new ones."}]},
+      {"id": "life_activities", "name": "Life activities", "items": [{"id": "life_1", "text": "Doing daily work, study or household tasks."}, {"id": "life_2", "text": "Completing tasks as quickly or well as I need."}]},
+      {"id": "participation", "name": "Participation", "items": [{"id": "part_1", "text": "Taking part in community or social activities."}, {"id": "part_2", "text": "Feeling accepted or not limited by health in daily life."}]}
+    ]
+  },
+  "stressors": [
+    {"id": "occupational", "name": "Work or unemployment", "z_code": "Z56.9", "disorder_id": "z_occupational"},
+    {"id": "housing", "name": "Housing or homelessness", "z_code": "Z59.0", "disorder_id": "z_housing"},
+    {"id": "economic", "name": "Money or low income", "z_code": "Z59.6", "disorder_id": "z_economic"},
+    {"id": "relational", "name": "Relationship or family", "z_code": "Z63.8", "disorder_id": "z_relationship"},
+    {"id": "trauma_history", "name": "Trauma history", "z_code": "Z62.810", "disorder_id": "z_trauma_history"},
+    {"id": "bereavement", "name": "Bereavement or loss", "z_code": "Z63.4", "disorder_id": "z_bereavement"},
+    {"id": "legal", "name": "Legal or justice issue", "z_code": "Z65.3", "disorder_id": "z_legal"},
+    {"id": "health", "name": "Health or caregiving", "z_code": "Z99.89", "disorder_id": ""}
+  ],
+  "cultural_prompts": [
+    {"id": "idioms", "label": "How would you describe your distress in your own words or your community's words?", "placeholder": "Idioms of distress, body language, metaphors"},
+    {"id": "causes", "label": "What do you think is causing or explaining this?", "placeholder": "Personal, family, spiritual or social explanations"},
+    {"id": "norms", "label": "What do your family, culture or community expect in this situation?", "placeholder": "Norms, roles, stigma, obligations"},
+    {"id": "supports", "label": "What supports, strengths or helpers are available to you?", "placeholder": "People, community, faith, routines"}
+  ]
+}

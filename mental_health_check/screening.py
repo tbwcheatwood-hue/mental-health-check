@@ -278,3 +278,27 @@ class Session:
         """Discard all answers and return to the home state."""
 
         self.return_home()
+
+
+# Adaptive two-stage screening entry points. The implementation lives in the
+# UI-independent adaptive package; the core scoring contract above is unchanged.
+from .adaptive.engine import (  # noqa: E402
+    AssessmentError,
+    CrossCuttingResult,
+    DomainScore,
+    IncompleteAssessmentError,
+    InvalidAssessmentAnswerError,
+    WhodasResult,
+    acute_risk_signal,
+    cross_cutting_domains,
+    cross_cutting_items,
+    cultural_prompts,
+    recommend_screeners,
+    score_cross_cutting,
+    score_whodas,
+    stressor_tags,
+    validate_cultural_context,
+    validate_stressors,
+    whodas_domains,
+    whodas_items,
+)

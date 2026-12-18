@@ -1,23 +1,29 @@
 # Mental Health Check
 
-A private, offline-first symptom checker for adults (18+) on Linux. It offers
-two separate screening screens: **Depression (PHQ-2)** and **Anxiety (GAD-2)**.
-Each screen asks two questions about the last 2 weeks, scores each answer from
-0 to 3, and shows a 0–6 total. A score of **3 or higher** is at or above the
-follow-up threshold. The two screens are never combined.
+A private, offline-first mental health check-in app for adults (18+) on Linux.
+The default session is ephemeral: **nothing is written to disk**. It keeps the
+original **Depression (PHQ-2)** and **Anxiety (GAD-2)** screens and adds an
+adaptive two-stage check, an optional local encrypted vault, a structured
+DSM-5-TR reference workbench, a crisis/safety flow, and an offline clinician
+prep summary export.
 
-Mental Health Check is a **screening aid, not a diagnosis**. It does not assess
-immediate safety, give emergency care, or replace a qualified healthcare
-professional.
+Mental Health Check is a **screening and preparation aid, not a diagnosis**. It
+does not assess immediate safety, give emergency care, or replace a qualified
+healthcare professional.
 
 > **Pre-release status:** a qualified clinician must review the wording, score
-> interpretation, and urgent-help flow before this app is released to the public.
-> Do not treat this build as clinically approved or legally reviewed.
+> interpretation, reference checklists, and urgent-help flow before this app is
+> released to the public. Do not treat this build as clinically approved or
+> legally reviewed.
 
 ## Contents
 
 - [Features](#features)
 - [Screening instruments and scoring](#screening-instruments-and-scoring)
+- [Adaptive screening and context](#adaptive-screening-and-context)
+- [DSM-5-TR reference workbench](#dsm-5-tr-reference-workbench)
+- [Privacy modes and storage](#privacy-modes-and-storage)
+- [Clinician prep export](#clinician-prep-export)
 - [Privacy and safety by design](#privacy-and-safety-by-design)
 - [Install on Linux](#install-on-linux)
 - [Using the app](#using-the-app)
@@ -31,28 +37,41 @@ professional.
 
 ## Features
 
-- **Two separate screens.** Depression (PHQ-2) and Anxiety (GAD-2) are scored
-  one at a time. A result from one screen never includes the other screen.
-- **Exact published wording.** The two-week question stem, two items, and four
-  response choices are reproduced from the cited sources. See
-  [Sources, attribution, and reuse](#sources-attribution-and-reuse).
-- **Result first.** The result screen shows the score and threshold sentence
-  before the action buttons.
-- **No partial scores.** Both answers are required. A skipped answer is never
-  counted as zero, and an incomplete screen cannot be submitted.
-- **Plain explanation.** “How this score was calculated” shows each answer
-  choice, its value, and the sum. “View source” shows the version,
-  attribution, source links, and reuse terms.
-- **Optional copy with preview.** “Copy result” first shows the exact text.
-  The clipboard changes only after a second, explicit “Copy to clipboard”
-  press.
-- **Urgent help on every screen.** A persistent panel shows U.S. crisis and
-  emergency numbers and points people outside the U.S. to local services. It
-  does not depend on the score and never dials or sends anything.
-- **No dependencies beyond Python and Tk.** No pip packages, accounts, data
-  files, model calls, or network connection are needed.
-- **Reusable core.** The scoring and instrument modules use only the Python
-  standard library and have no Tk, file, network, or logging imports.
+- **Two original screens, unchanged.** Depression (PHQ-2) and Anxiety (GAD-2)
+  keep their exact published wording, scoring, 0–6 total, and threshold of 3.
+  The legacy Home buttons, urgent-help panel, result card, and `run.sh` entry
+  points still work.
+- **Stage 1 cross-cutting check.** Thirteen original plain-language domains
+  (depression, anger, mania, anxiety, somatic, suicidal ideation, psychosis,
+  sleep, memory, repetitive thoughts, dissociation, personality, substance)
+  route to validated screeners. A 12-item WHODAS-style daily functioning check
+  reports a 0–100 score against a 25-point impairment threshold.
+- **Age-adjusted criteria and gates.** The DSM-5-TR reference workbench
+  evaluates original structured checklists with met/partial/unchecked/not met/
+  excluded statuses, duration rules, rule-out gates, age-adjusted ADHD item
+  thresholds (6 items for children, 5 for adults 17+), subtypes, specifiers,
+  and "other specified" reason handling.
+- **ICD-10-CM recording codes.** Codes resolve from the base entry, subtype, or
+  diagnostic status modifier (provisional, other specified with a required
+  reason, unspecified). Codes are for recording format only.
+- **Differential and context cards.** Side-by-side comparison matrices,
+  screener-to-checklist hints that are verified rather than auto-checked,
+  risk flags, culture notes, and optional stressor tags and cultural prompts.
+- **Opt-in encrypted local vault.** Create a vault with your own passphrase to
+  keep records, DSM workbench entries, trends, safety plan, notes, and
+  preferences. Without a vault, the app stays in Ephemeral Session Mode with
+  zero disk writes.
+- **Clinician prep export.** Build a Markdown/JSON/PDF summary in memory, then
+  explicitly save it to a local file you choose. Reports carry a non-diagnostic
+  scope and "generated locally" footer.
+- **Crisis protocol.** An acute safety answer triggers a persistent banner with
+  U.S. 988/911 wording and a local-service note. It is acknowledged explicitly
+  and can open the offline safety plan; nothing dials or sends automatically.
+- **Modular Tk interface.** Sidebar navigation, themes (light, dark, high
+  contrast), font scaling, Focus Mode with 1–4/Enter/Backspace/Esc keys, a
+  Ctrl+K command palette, and Ctrl+Shift+W panic wipe.
+- **No dependencies beyond Python and Tk.** No pip packages, accounts,
+  telemetry, model calls, or network connection are needed.
 
 ## Screening instruments and scoring
 
@@ -93,33 +112,114 @@ The result text has two forms, depending on the screen and threshold:
 These sentences are shown first and are the exact text used by the optional copy
 action.
 
+## Adaptive screening and context
+
+- **Stage 1 cross-cutting check:** 13 domains × 2 original items scored 0–4.
+  Every item is required. Non-risk domains are flagged when any item is 2 or
+  higher; the suicidal-ideation domain is flagged when any item is above 0 and
+  triggers the crisis banner. Elevated domains recommend only validated
+  screeners (PHQ-2 or GAD-2) in this build.
+- **WHODAS-style functioning check:** 6 domains × 2 items, 0–4 scale. Scores
+  each domain and the overall 0–100 result; 25 or higher is the impairment
+  threshold shown in the UI.
+- **Stressor tags:** occupational, housing, economic, relational, trauma
+  history, bereavement, legal, and health. Use them to compare score shifts
+  over time and to discuss context, not to infer cause.
+- **Cultural context prompts:** idioms of distress, perceived causes, norms,
+  and supports. They stay free-text and local.
+
+## DSM-5-TR reference workbench
+
+The DSM-5-TR reference workbench is a **structured reference and evaluation
+prep aid, not a diagnosis**. It is not a diagnostic authority, does not copy
+manual text, and does not imply endorsement by the American Psychiatric
+Association or any other publisher. The app does not ship or read a PDF; users
+may optionally link their own local PDF path in Settings and save page
+references to a local JSON index for their own use. The workbench ships 22
+chapter headings and 76 original plain-language disorder entries with:
+
+- original checkbox/count criteria and met/partial/unchecked/not met/excluded
+  status chips, including age-adjusted ADHD thresholds and duration/gate rules;
+- subtypes and specifiers with single-choice group validation;
+- diagnostic status modifiers (provisional, other specified with a required
+  reason, unspecified) and ICD-10-CM recording codes;
+- differential comparison matrices and discussion questions;
+- screener hints from completed PHQ-2/GAD-2 answers that are offered for
+  clinical verification and never auto-checked;
+- risk and context cards, plus a Section III alternative model and Z-code
+  context entries clearly marked as reference-only.
+
+A cleared or unchecked criterion is never counted as met. Missing answers stay
+unchecked and the entry is marked provisional.
+
+## Privacy modes and storage
+
+- **Ephemeral Session Mode (default):** Answers, results, DSM workbench state,
+  safety plan, and report data live only in memory. No vault, index, report, or
+  settings file is written. Closing the app, Reset, or Panic Wipe clears the
+  session. Closing the window does not write anything.
+- **Opt-in encrypted vault:** In Privacy & Settings, create a local vault with
+  a passphrase of at least 8 characters. The vault is a single local JSON file
+  encrypted with a standard-library PBKDF2-HMAC-SHA256 key derivation (120,000
+  iterations), an HMAC-SHA256 keystream, and an HMAC-SHA256 authentication tag,
+  saved with owner-only permissions. There is no password recovery. The vault
+  writes only on explicit create/unlock/save actions or when you add a record
+  while the vault is unlocked. Locking drops the passphrase and decrypted data
+  from memory; Wipe deletes the vault file and returns to ephemeral mode.
+- **Local PDF page index (optional):** Only if you enter a path to your own
+  local PDF in Settings and press Save does the app write a small local JSON
+  page-reference index (`dsm_pdf_index.json`). No PDF is copied, uploaded, or
+  included in the repo or installed app.
+- **Explicit reports only:** Preview builds the summary in memory. A file is
+  written only after you choose Export and select a path. Exported reports are
+  ordinary files outside the app and are your responsibility to store securely.
+
+## Clinician prep export
+
+The export view shows a live Markdown preview and writes Markdown, JSON, or
+PDF on demand. It includes completed screeners with answers and calculations,
+the 13-domain profile, functioning score, stressor tags, cultural context,
+notes and routine notes, DSM-5-TR reference entries with codes and differential
+questions, the safety plan, and crisis flags. Every report carries:
+
+- “Clinical preparation summary. Not a diagnosis. It does not replace
+  assessment by a licensed clinician.”
+- “Generated locally on this device. No network connection or upload was used.”
+
+The PDF is generated by a small built-in writer with no third-party library.
+Report content and calculations are available for review in the tests.
+
 ## Privacy and safety by design
 
-- **Answers stay in memory.** There are no accounts, telemetry, saved answers,
-  recent-answer lists, settings files, or crash reports. Reset, Back, Retake,
-  Choose another screen, and window close clear the answers from the app.
-- **No network or AI.** The desktop package imports no networking, browser,
-  process-launch, logging, or persistence modules. It makes no network calls
-  and no model calls. Scoring is fixed integer addition.
+- **Answers stay in memory by default.** There are no accounts, telemetry,
+  recent-answer lists, or crash reports. Reset, Back, Retake, Choose another
+  screen, Panic Wipe, and window close clear the session in ephemeral mode.
+- **No network or AI.** No module imports networking, browser, process-launch,
+  logging, or AI-client libraries. Scoring and evaluation are fixed local
+  logic; nothing is sent anywhere.
 - **No logs or printed answers.** The app never prints answers or results.
 - **No automatic clipboard action.** Copy opens an exact preview first. Nothing
   is sent automatically, and the app never opens a browser or dials a number.
 - **No bytecode writes from the launcher.** `run.sh` sets
   `PYTHONDONTWRITEBYTECODE=1`.
-- **Limited data touched by the UI.** Answers live in the session and Tk
-  variables while the window is open. On close, the UI clears answer variables,
-  result text, panel contents, and preview state before destroying the window.
+- **No shipped PDF or manual content.** The repository and installed app
+  contain no `.pdf` file and no `.cloud-attachments` folder. Original summaries
+  and checklists are written for this app; no copyrighted manual text is
+  copied.
 - **Source URLs are plain text.** The app shows source URLs in its source panel
   but does not open links.
 
 The privacy review and its limits are in
-[docs/PRIVACY_REVIEW.md](docs/PRIVACY_REVIEW.md). One earlier finding—closing
-from a partly answered screen left Tk answer variables alive—was fixed and
-retested.
+[docs/PRIVACY_REVIEW.md](docs/PRIVACY_REVIEW.md).
 
 **Clipboard caveat:** after an explicit copy, the result is on the system
 clipboard. The clipboard is managed by the operating system, so the text may
 stay there after the app closes. The app does not clear or monitor it.
+
+**Vault caveat:** the encrypted vault uses a compact custom construction from
+standard primitives, not a third-party audited library. It protects data at
+rest against casual reading, but it has not had an independent cryptographic
+audit. A forgotten passphrase cannot be recovered.
 
 ## Install on Linux
 
@@ -200,44 +300,61 @@ rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/mental-health-check.svg"
 ```
 
 If the desktop database tool is available, refresh it with
-`update-desktop-database "$HOME/.local/share/applications"`. Uninstall cannot
-clear a result that was copied to the system clipboard.
+`update-desktop-database "$HOME/.local/share/applications"`. Uninstall does not
+remove a vault you created in `~/.local/share/mental-health-check` outside the
+app directory (see `MHC_VAULT_PATH`), exported reports, or clipboard text.
 
 ## Using the app
 
-1. **Home:** choose **Start depression screen** or **Start anxiety screen**.
-   The urgent-help panel stays visible on the right.
-2. **Questions:** answer both questions using the four published choices. The
-   **Show result** button stays disabled until both answers are selected. A
-   note below the questions says a skipped answer is not counted as zero.
+1. **Overview / Home:** start the depression or anxiety screen, or open the
+   Screeners list for the Stage 1 cross-cutting check, functioning check,
+   stressors, and cultural prompts. The urgent-help panel stays visible on the
+   right and is also always in the sidebar.
+2. **Questions:** answer with the four published choices, or switch on **Focus
+   Mode** for one question at a time (`1`–`4` select, `Enter` advances,
+   `Backspace` goes back, `Esc` pauses to Screeners). Show result stays
+   disabled until every required answer is present.
 3. **Result:** read the score and threshold sentence first. Use **Choose
-   another screen**, **Retake**, or **Copy result**.
-4. **How this score was calculated:** opens inline and shows each chosen
-   response with its value and the sum. It never shows a severity label or a
-   percentage.
-5. **View source:** opens inline and shows the instrument version, source
-   citation and URL, validation citation and URL, attribution, reuse terms,
-   scoring note, and wording note. The URLs are text only.
-6. **Copy result:** opens a preview of the exact text. Press **Copy to
-   clipboard** to copy it, or **Cancel** to leave the clipboard unchanged.
-7. **Reset** (always in the header) clears the session and returns to Home.
-   **Back** discards that screen’s answers and returns to Home. Closing the
-   window clears the app’s answer and result state.
+   another screen**, **Retake**, or **Copy result**. Calculation and source
+   panels stay inline and text-first.
+4. **Stage 1 / functioning:** complete all items; skipped items are never
+   counted as zero. Elevated domains recommend PHQ-2/GAD-2 only. Any acute
+   safety endorsement opens the crisis banner.
+5. **Workbench:** filter/search 76 entries by name, ICD code, chapter, age
+   group, or flags. Check criteria, set age/duration/gates/subtypes/specifiers/
+   modifiers, apply verified screener hints, review differential questions and
+   context cards, and add the checkpoint to the clinician summary.
+6. **Trends:** compare scores over time from vault records (in ephemeral mode
+   only the current session exists), with stressor tags shown next to
+   meaningful shifts.
+7. **Clinician Summary:** preview Markdown and export Markdown, JSON, or PDF
+   to a path you choose.
+8. **Crisis & Safety:** view U.S. 988/911 and local-service guidance and write
+   an offline safety plan. Save keeps it in memory in ephemeral mode or in the
+   unlocked vault.
+9. **Privacy & Settings:** switch theme/font scale, manage the vault (create,
+   unlock, lock, wipe, switch to ephemeral), and optionally link a local PDF
+   path and page references.
+10. **Reset** clears the session and returns to Overview. **Panic Wipe** clears
+    memory, locks any vault, and returns to a neutral Home screen immediately.
 
 ### Keyboard use
 
-- `Tab` and `Shift+Tab` move through controls.
-- `Space` activates a focused button or selects a radio choice.
-- Arrow keys move between choices within a question. The selection updates the
-  answer state and enables **Show result** once both questions are answered.
-- `Enter` activates a focused button. Focus styling is visible.
-- Closing the window with the window manager runs the same cleanup as **Reset**.
+- `Tab` and `Shift+Tab` move through controls; `Space` activates buttons or
+  selects a radio choice; arrow keys move within a question; `Enter` activates
+  a focused button. Focus styling is visible.
+- `Ctrl+K` opens the command palette. Type to filter screeners, workbench
+  entries, ICD codes, and actions; `Up`/`Down` move, `Enter` runs, `Esc`
+  closes.
+- In Focus Mode, `1`–`4` select an answer, `Enter` moves on, `Backspace` goes
+  back, `Esc` pauses.
+- `Ctrl+Shift+W` performs Panic Wipe from anywhere.
 
 ## Urgent help
 
 Every screen shows a persistent **Urgent help** panel, built outside the
 changing page so it stays visible on Home, both questionnaires, both result
-states, and all inline panels. It states:
+states, all new views, and inline panels. It states:
 
 - Do not wait for a score.
 - Neither questionnaire assesses immediate safety.
@@ -247,7 +364,9 @@ states, and all inline panels. It states:
   emergency or crisis service.
 
 The panel contains only labels and frames. It has no phone, URL, or automatic
-action. The app never dials 911/988 or contacts any service.
+action. The app never dials 911/988 or contacts any service. Safety flags from
+the Stage 1 check or acute workbench entries open an additional crisis banner
+with the same limits; acknowledging it hides the banner for the session.
 
 ## Tests
 
@@ -256,25 +375,29 @@ cd mental-health-check
 python3 -m unittest discover -s tests -v
 ```
 
-The full suite is 73 tests and takes about 4–5 minutes on this host because the
-UI tests drive real Tk widgets. Desktop tests skip with a clear reason when Tk
-cannot connect to a display.
+The UI tests drive real Tk widgets and make the full suite take several
+minutes. Desktop tests skip with a clear reason when Tk cannot connect to a
+display.
 
 | Test file | Coverage |
 | --- | --- |
-| `test_screening.py` | All 16 answer combinations for each instrument; 2→3 boundary; zero as a valid answer; missing/invalid answers; calculation lines; session state, submit, changing an answer, reset |
-| `test_instrument_sources.py` | Exact published wording, options, IDs, order, versions, attribution, reuse terms; immutable definitions; no diagnosis/severity labels |
-| `test_ui_states.py` | Real Tk widget states: unselected start, incomplete submit blocked, both result states per screen, changed answers, Retake, Reset/Back, screen independence, inline panels, copy preview, urgent help, keyboard access, close cleanup |
-| `test_ui_flows.py` | Full two-screen flows in both orders, 2→3 boundary through the UI, urgent-help persistence, source/calculation contents, copy confirmation, Reset and close cleanup |
-| `test_launcher.py` | Shell syntax, executable launcher, clean-environment `--check`, clear failure without a display, normal launch staying alive |
-| `test_privacy_safety.py` | Import/call allowlists, runtime write/network/log traps, fresh-HOME file check, clipboard rules, in-memory cleanup, urgent-help content, no PDF or diagnostic-manual content |
+| `test_screening.py` | All 16 answer combinations per instrument; 2→3 boundary; zero; missing/invalid answers; calculation lines; session state |
+| `test_instrument_sources.py` | Exact published wording, options, IDs, order, versions, attribution, reuse terms; immutable definitions |
+| `test_ui_states.py` | Real Tk states: unselected start, blocked incomplete submit, both result states, Retake, Reset/Back, screen independence, inline panels, copy preview, urgent help, keyboard access, close cleanup |
+| `test_ui_flows.py` | Full two-screen flows both orders, boundary, urgent-help persistence, panels, copy confirmation, Reset/close cleanup |
+| `test_launcher.py` | Shell syntax, executable launcher, clean-environment `--check`, no-display failure, launch stays alive |
+| `test_privacy_safety.py` | Import/call allowlists, runtime write/network/log traps, fresh-HOME file check, clipboard rules, cleanup, urgent help, no PDF or manual content |
+| `test_dsm.py` | Schema integrity (22 chapters, 76 entries), age-adjusted ADHD thresholds, duration/rule-out gates, modifiers/specifiers, ICD resolution, screener hints, differential matrix, local PDF index |
+| `test_storage_privacy.py` | Ephemeral zero-write, vault encryption/tamper/wipe, compliance with scoring/routing/risk, stressor/cultural validation, trends, default ephemeral UI flow |
+| `test_export.py` | Report data, Markdown/JSON/PDF rendering, footer/non-diagnostic scope, explicit file writes only, unsupported formats |
+| `test_ui_upgrade.py` | Focus mode keyboard flow, pause/resume, panic wipe, sidebar navigation, command palette, vault wiring, crisis banner, safety plan, workbench hints/specifiers, export files |
 
-Focused test examples:
+Focused examples:
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_screening.py' -v
+python3 -m unittest discover -s tests -p 'test_dsm.py' -v
 python3 -m unittest discover -s tests -p 'test_privacy_safety.py' -v
-python3 -m unittest discover -s tests -p 'test_launcher.py' -v
 ```
 
 The launcher tests use a temporary HOME/XDG environment and do not write into
@@ -287,29 +410,33 @@ mental-health-check/
 ├── README.md                 This file
 ├── install.sh                User-level installer and desktop integration
 ├── run.sh                    Linux launcher and environment check
-├── .gitignore                Python cache and local environment ignores
+├── .gitignore                Caches, local PDFs, vault and index ignores
 ├── mental_health_check/
 │   ├── __init__.py           Package marker
 │   ├── __main__.py           `python3 -m mental_health_check` entry point
 │   ├── instruments.py        Published wording, options, sources (no UI)
-│   ├── screening.py          Deterministic scoring and in-memory Session
-│   └── ui.py                 Tk desktop interface
+│   ├── screening.py          Deterministic scoring, Session and Stage 1 re-exports
+│   ├── data/                 Original reference JSON (schemas, cross-cutting)
+│   ├── dsm/                  Schema loader, evaluator, codes, differential, PDF index
+│   ├── adaptive/             Stage 1 scoring, functioning check, context validation
+│   ├── storage/              Ephemeral store, encrypted vault, trend helpers
+│   ├── reports/              In-memory report data and Markdown/JSON/PDF export
+│   └── ui/                   Modular Tk app (app.py, layout, theme, widgets, views)
 ├── packaging/
 │   └── mental-health-check.svg   Desktop icon
-├── tests/                    Core, source, UI, launcher, and privacy tests
+├── tests/                    Core, source, UI, launcher, privacy, DSM, storage, export tests
 └── docs/
     ├── SOURCES.md            Sources, wording notes, reuse terms
-    └── PRIVACY_REVIEW.md     Independent privacy review and limits
+    └── PRIVACY_REVIEW.md     Privacy and safety review and limits
 ```
 
-`screening.py` and `instruments.py` use only the Python standard library and
-have no Tk, file, network, or logging dependencies, so the scoring rules can be
-reused behind another interface, such as a future Android front end. The Tk
-interface contains no scoring logic; it shows results from `screening.Session`.
+The top-level `screening.py` and `instruments.py` keep the original scoring
+API and re-export the new adaptive helpers. The Tk package contains no scoring
+logic; it calls the backend modules.
 
 ## Reusing the scoring core
 
-The core is UI-independent. For example:
+The screening core is UI-independent:
 
 ```python
 from mental_health_check.screening import IncompleteScreenError, score_answers
@@ -326,16 +453,17 @@ except IncompleteScreenError:
 
 `score_answers(instrument_id, answers)` accepts a `{1: value, 2: value}`
 mapping or a two-item sequence. Both answers must be integers from 0 to 3.
-It returns a `ScreeningResult` with the instrument, answers, score, threshold
-flag, display text, copy text, and calculation lines. Invalid answers raise
-`InvalidAnswerError`; unknown instruments raise `UnknownInstrumentError`.
+Invalid answers raise `InvalidAnswerError`; unknown instruments raise
+`UnknownInstrumentError`. Adaptive helpers such as `score_cross_cutting`,
+`score_whodas`, and `evaluate_disorder` are pure data functions in
+`mental_health_check.adaptive` and `mental_health_check.dsm` (not a diagnosis
+and not manual content).
 
 ## Sources, attribution, and reuse
 
-The instrument definitions record the exact wording, source, version,
+The PHQ-2 and GAD-2 definitions record exact wording, source, version,
 attribution, and reuse terms. Full citations and checked sources are in
-[docs/SOURCES.md](docs/SOURCES.md) and are also shown inside the app under
-**View source**.
+[docs/SOURCES.md](docs/SOURCES.md) and appear in the app under **View source**.
 
 - **PHQ-2:** NIH National Library of Medicine, Common Data Elements,
   [Patient Health Questionnaire-2 (PHQ-2)](https://cde.nlm.nih.gov/formView?tinyId=XJzVz1TZDe),
@@ -353,10 +481,14 @@ attribution, and reuse terms. Full citations and checked sources are in
   Inc. The CAMH GAD-7 form and University of Washington National HIV Curriculum
   GAD-2 acknowledgement state that no permission is required to reproduce,
   translate, display, or distribute.
-
-**DSM-5-TR:** background context only. It is not shipped, read by the app, or
-used for scoring. Its diagnostic criteria are not copied, and no endorsement by
-the American Psychiatric Association is implied.
+- **DSM-5-TR:** background context only, not a diagnosis tool and not copied
+  into this app. It is not shipped or read for scoring, no manual text is
+  reproduced, and no endorsement by the American Psychiatric Association is
+  implied; the app does not imply endorsement by the American Psychiatric
+  Association. The original schemas are plain-language preparation checklists
+  written for this app.
+- **ICD-10-CM:** public classification codes are displayed for recording
+  format only and are not a diagnosis issued by this app.
 
 The repository itself does not include a separate project license. Before
 redistributing or modifying the app, review the instrument notices and reuse
@@ -367,32 +499,31 @@ clinical and legal review.
 
 Verified on this Ubuntu GNOME Linux host (Python 3.14.4, Tk 8.6, `DISPLAY=:0`):
 
-- `python3 -m py_compile mental_health_check/*.py tests/*.py` passed.
-- `sh -n run.sh` passed; `sh -n install.sh` passed.
-- `./run.sh --check` reported Python, Tkinter, and display ready.
-- The full `unittest` suite (73 tests) passed. It includes both result states
-  through real Tk widgets, all 32 answer combinations, the 2→3 boundary,
-  missing answers, changing answers, reset/close cleanup, separate screens, the
-  launcher, and the privacy/safety checks.
-- The privacy review found one defect (closing from a partly answered screen
-  left Tk answer variables alive). It was fixed and retested; all 14 privacy
-  tests pass.
-- The user-level installer, installed command, desktop shortcut, menu entry,
-  and desktop icon were checked on this host. The desktop file passed
-  `desktop-file-validate`, and the launcher opened the app.
+- Python compilation of all package and test files passes.
+- `sh -n run.sh` and `sh -n install.sh` pass; `./run.sh --check` reports
+  Python, Tkinter, and display ready.
+- The full `unittest` suite passes, including the original legacy tests and the
+  new DSM, storage/privacy, export, and UI upgrade tests. The legacy UI
+  contracts, urgent-help panel, default ephemeral zero-write behavior, and
+  privacy/safety assertions still pass.
+- The privacy review found one defect in the earlier version (closing from a
+  partly answered screen left Tk answer variables alive); it was fixed and
+  remains covered.
 
 **Not verified:** a pristine Linux OS or VM, distributions other than this
 host, Wayland-only sessions without X11/XWayland, non-Linux systems, phone or
-Android packaging, or clinical/legal adequacy. Tk, X11/Wayland, clipboard
-managers, fontconfig, and OS-level core dumps are outside the app's control.
-No security audit can prove that a general-purpose desktop OS captures nothing.
+Android packaging, cryptographic audit of the vault construction, or
+clinical/legal adequacy. Tk, X11/Wayland, clipboard managers, fontconfig, and
+OS-level core dumps are outside the app's control. No security audit can prove
+that a general-purpose desktop OS captures nothing.
 
 ## Release gate
 
 Before any public release:
 
 - A qualified clinician must review the question wording, response labels,
-  score interpretation, result sentences, and urgent-help flow.
+  score interpretation, result sentences, DSM reference checklists and codes,
+  export layout, and urgent-help/crisis flow.
 - Confirm local crisis and emergency guidance for every target region. The app
   currently shows U.S. numbers and tells users outside the U.S. to contact local
   services.
@@ -400,17 +531,17 @@ Before any public release:
   the intended distribution.
 - Re-run the full test suite, launcher tests, and privacy checks on the target
   Linux environment.
-- Do not add accounts, analytics, saved answers, network calls, AI scoring, or
-  emergency dispatch without a new privacy and clinical review.
+- Do not add accounts, analytics, network calls, AI scoring, or emergency
+  dispatch without a new privacy and clinical review.
 
 ## Contributing and checks
 
 This project is intentionally small and standard-library only. Keep the
-scoring core UI-independent, keep new behavior covered by tests, and do not add
+screening core UI-independent, keep new behavior covered by tests, and do not add
 runtime dependencies without a clear need. Before proposing a change, run:
 
 ```sh
-python3 -m py_compile mental_health_check/*.py tests/*.py
+python3 -m py_compile mental_health_check/*.py mental_health_check/*/*.py mental_health_check/*/*/*.py tests/*.py
 sh -n run.sh
 sh -n install.sh
 ./run.sh --check

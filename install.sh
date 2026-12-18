@@ -26,7 +26,9 @@ DESKTOP_ENTRY="$DESKTOP_DIR/$APP_ID.desktop"
 for required in \
     "$SCRIPT_DIR/run.sh" \
     "$SCRIPT_DIR/README.md" \
-    "$SCRIPT_DIR/mental_health_check/ui.py" \
+    "$SCRIPT_DIR/mental_health_check/ui/__init__.py" \
+    "$SCRIPT_DIR/mental_health_check/data/dsm_schemas.json" \
+    "$SCRIPT_DIR/mental_health_check/data/cross_cutting.json" \
     "$SCRIPT_DIR/packaging/$APP_ID.svg"
 do
     if [ ! -f "$required" ]; then
@@ -46,6 +48,9 @@ cp -R "$SCRIPT_DIR/mental_health_check" "$DATA_DIR/mental_health_check"
 cp -R "$SCRIPT_DIR/docs" "$DATA_DIR/docs"
 find "$DATA_DIR" -type d -name '__pycache__' -prune -exec rm -rf {} +
 find "$DATA_DIR" -type f -name '*.py[co]' -delete
+# Never ship a user manual PDF or attachment folder with the installed app.
+find "$DATA_DIR" -type f -name '*.pdf' -delete
+find "$DATA_DIR" -type d -name '.cloud-attachments' -prune -exec rm -rf {} +
 chmod -R u=rwX,go=rX "$DATA_DIR"
 
 install -m 644 "$SCRIPT_DIR/packaging/$APP_ID.svg" "$ICON_PATH"

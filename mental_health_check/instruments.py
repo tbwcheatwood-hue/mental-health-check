@@ -273,3 +273,13 @@ def list_instruments() -> tuple[Instrument, Instrument]:
     """Return instruments in display order: depression, then anxiety."""
 
     return tuple(_INSTRUMENTS[instrument_id] for instrument_id in INSTRUMENT_IDS)
+
+
+# Stage 1 cross-cutting definitions and optional context tags are exposed here
+# for front ends that route users from Stage 1 to a validated instrument.
+from .adaptive.engine import (  # noqa: E402
+    cross_cutting_domains,
+    cultural_prompts,
+    stressor_tags,
+    whodas_domains,
+)

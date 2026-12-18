@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+
+# Never commit a user-supplied manual, local PDF indexes, exported reports or vault files.
+*.pdf
+dsm_pdf_index.json
+vault.json
+vault.json.tmp
