@@ -338,6 +338,95 @@ class EvaluatorTests(unittest.TestCase):
         unspecified = dsm.evaluate_disorder("mdd", modifier="unspecified")
         self.assertEqual(unspecified.modifier, "unspecified")
 
+    def test_explicit_empty_symptom_answers_are_not_met_not_unchecked(self) -> None:
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {"A": []}).criterion("A").status,
+            "not_met",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {"A": {}}).criterion("A").status,
+            "not_met",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {"A": {"depressed_mood": False}}).criterion("A").status,
+            "not_met",
+        )
+        # Missing answers stay unchecked so untouched criteria are not marked absent.
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {}).criterion("A").status,
+            "unchecked",
+        )
+        adhd = _adhd_answers(0, age=20)
+        adhd["A"] = []
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", adhd, age=20).criterion("A").status,
+            "not_met",
+        )
+
+    def test_required_counts_are_whole_numbers_and_respect_min_age(self) -> None:
+        custom = {
+            "id": "custom_required",
+            "name": "Custom required count",
+            "icd10_code": "F00.0",
+            "criteria": [
+                {"id": "A", "kind": "required", "min_count": 2, "min_age": 6},
+            ],
+        }
+        self.assertEqual(
+            dsm.evaluate_disorder(custom, {"A": 3}, age=None).criterion("A").status,
+            "unchecked",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder(custom, {"A": 3}, age=5).criterion("A").status,
+            "not_met",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder(custom, {"A": 3}, age=6).criterion("A").status,
+            "met",
+        )
+        for bad in (3.7, 1.5):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    dsm.evaluate_disorder(custom, {"A": bad}, age=6).criterion("A").status,
+                    "unchecked",
+                )
+        base = {
+            "B": 12,
+            "C": ["home", "school"],
+            "D": {"bipolar_disorder": False, "substance_or_medication": False, "another_medical_condition": False},
+        }
+        self.assertEqual(
+            dsm.evaluate_disorder("disruptive_mood_dysregulation", dict(base, A=3.7)).criterion("A").status,
+            "unchecked",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("disruptive_mood_dysregulation", dict(base, A=3.0)).criterion("A").status,
+            "met",
+        )
+        with self.assertRaises(ValueError):
+            dsm.evaluate_disorder(7, {})  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            dsm.screener_hints(7, "phq2", [])  # type: ignore[arg-type]
+
+    def test_screener_hints_skip_malformed_rules_and_honor_max_value(self) -> None:
+        disorder = {
+            "id": "custom_hint",
+            "screener_hints": {
+                "A": {
+                    "screener": "phq2",
+                    "items": {
+                        "a": {"question": 1, "min_value": 2},
+                        "b": {"question": 2, "min_value": 1, "max_value": 2},
+                        "bad": {"question": "not-a-number"},
+                    },
+                },
+                "not_a_mapping": {"screener": "phq2"},
+            },
+        }
+        self.assertEqual(dsm.screener_hints(disorder, "phq2", (2, 3)), {"A": {"screener": "phq2", "items": ["a"], "unverified": True, "source": "screener_carry_over", "note": "Unverified screener carry-over — verify clinically before using this hint."}})
+        self.assertEqual(dsm.screener_hints(disorder, "phq2", (2, 2))["A"]["items"], ["a", "b"])
+        self.assertEqual(dsm.screener_hints(disorder, "phq2", (0, 1))["A"]["items"], ["b"])
+
     def test_screener_hints_are_verified_not_auto_checked(self) -> None:
         hints = dsm.screener_hints("mdd", "phq2", (2, 0))
         self.assertIn("A", hints)
@@ -692,6 +781,9 @@ class SpecifierAndCodeEdgeTests(unittest.TestCase):
         flat_multi = dsm.resolve_specifiers(mdd, ["anxious", "seasonal", "mild"])
         self.assertEqual(flat_multi["severity"], ("mild",))
         self.assertEqual(flat_multi["features"], ("anxious", "seasonal"))
+        as_set = dsm.resolve_specifiers(mdd, {"anxious", "mild"})
+        self.assertEqual(as_set["severity"], ("mild",))
+        self.assertEqual(as_set["features"], ("anxious",))
 
     def test_ambiguous_flat_specifier_and_subtype_exclusivity(self) -> None:
         custom = {
@@ -745,6 +837,22 @@ class SpecifierAndCodeEdgeTests(unittest.TestCase):
             dsm.resolve_icd10(bundle.disorder("adjustment_disorder"), subtype_id="mixed")["effective_code"],
             "F43.23",
         )
+
+
+class SchemaLoaderTests(unittest.TestCase):
+    def test_loader_reports_bad_files_as_schema_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            with self.assertRaises(dsm.SchemaError):
+                dsm.load_schema_bundle(base / "missing.json")
+            bad_chapter = base / "bad_chapter.json"
+            bad_chapter.write_text('{"chapters": [{"name": "No id"}], "disorders": []}', encoding="utf-8")
+            with self.assertRaises(dsm.SchemaError):
+                dsm.load_schema_bundle(bad_chapter)
+            bad_json = base / "bad_json.json"
+            bad_json.write_text("not json", encoding="utf-8")
+            with self.assertRaises(dsm.SchemaError):
+                dsm.load_schema_bundle(bad_json)
 
 
 class SchemaValidationTests(unittest.TestCase):
@@ -875,6 +983,18 @@ class LocalPDFIndexTests(unittest.TestCase):
                 dsm.extract_pdf_text_chunks(base / "missing.pdf")
             with self.assertRaises(dsm.PDFIndexError):
                 dsm.extract_pdf_text_chunks(base)  # type: ignore[arg-type]
+            plain = base / "plain.txt"
+            plain.write_text("Attention-Deficit Hyperactivity", encoding="utf-8")
+            with self.assertRaises(dsm.PDFIndexError):
+                dsm.extract_pdf_text_chunks(plain)
+            encrypted_marker = base / "locked.pdf"
+            encrypted_marker.write_bytes(
+                b"%PDF-1.4\n1 0 obj\n<< /Filter /Standard >>\n/Encrypt 2 0 R\nendobj\n"
+                b"2 0 obj\n<<>>\nstream\nBT (Hidden plaintext) Tj ET\nendstream\nendobj\n"
+            )
+            self.assertEqual(dsm.extract_pdf_text_chunks(encrypted_marker), ())
+            with self.assertRaises(dsm.PDFIndexError):
+                dsm.save_pdf_index("/tmp/manual.pdf", {"adhd": 1}, path=base / "bad\x00name.json")
 
     def test_pdf_index_write_is_private_atomic_and_leaves_no_temp_files(self) -> None:
         import os

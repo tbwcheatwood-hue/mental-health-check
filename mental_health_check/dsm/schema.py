@@ -49,7 +49,10 @@ def load_schema_bundle(path: Path | None = None) -> SchemaBundle:
     if path is None and _BUNDLE is not None:
         return _BUNDLE
     target = path or (DATA_DIR / "dsm_schemas.json")
-    raw = target.read_text(encoding="utf-8")
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise SchemaError(f"Could not read schema data: {exc}") from exc
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -60,6 +63,8 @@ def load_schema_bundle(path: Path | None = None) -> SchemaBundle:
     disorders = payload.get("disorders")
     if not isinstance(chapters, list) or not isinstance(disorders, list):
         raise SchemaError("Schema needs chapter and disorder lists.")
+    if any(not isinstance(item, dict) or not item.get("id") for item in chapters):
+        raise SchemaError("Each chapter needs an id.")
     chapter_ids = {item.get("id") for item in chapters}
     seen: set[str] = set()
     for disorder in disorders:

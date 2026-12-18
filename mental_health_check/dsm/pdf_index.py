@@ -68,7 +68,13 @@ def extract_pdf_text_chunks(pdf_path: Path | str) -> tuple[str, ...]:
         data = Path(pdf_path).read_bytes()
     except (OSError, TypeError, ValueError) as exc:
         raise PDFIndexError("That local PDF cannot be read.") from exc
+    if not data.startswith(b"%PDF-"):
+        raise PDFIndexError("That file does not look like a PDF.")
+    if re.search(rb"/Encrypt\b|/Filter\s*/Standard\b", data):
+        # Encrypted PDFs hide object streams; do not return raw ciphertext text.
+        return ()
     chunks: list[str] = []
+    max_decoded = 4 * 1024 * 1024
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, re.DOTALL):
         raw = match.group(1)
         decoded = b""
@@ -77,7 +83,8 @@ def extract_pdf_text_chunks(pdf_path: Path | str) -> tuple[str, ...]:
             raw.rstrip(b"\r\n"),
         ):
             try:
-                decoded = zlib.decompress(candidate)
+                inflater = zlib.decompressobj()
+                decoded = inflater.decompress(candidate, max_decoded)
                 break
             except zlib.error:
                 continue
@@ -113,9 +120,11 @@ def load_pdf_index(path: Path | None = None) -> dict[str, Any]:
     target = path
     if target is None:
         target = data_directory() / INDEX_FILENAME
-    if not target.exists():
+    if "\x00" in str(target):
         return {"pdf_path": "", "pages": {}}
     try:
+        if not target.exists():
+            return {"pdf_path": "", "pages": {}}
         payload = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
         return {"pdf_path": "", "pages": {}}
@@ -151,6 +160,8 @@ def save_pdf_index(
     target = path
     if target is None:
         target = data_directory() / INDEX_FILENAME
+    if "\x00" in str(target):
+        raise PDFIndexError("The local PDF index path is not valid.")
     clean_pages: dict[str, int] = {}
     for key, value in (pages or {}).items():
         page_key = str(key).strip()
@@ -160,6 +171,8 @@ def save_pdf_index(
             raise PDFIndexError("Page numbers must be whole numbers of 1 or more.")
         clean_pages[page_key] = value
     pdf_text = str(pdf_path or "").strip()
+    if "\x00" in pdf_text:
+        raise PDFIndexError("The linked local PDF path is not valid.")
     if pdf_text and not pdf_text.lower().endswith(".pdf"):
         raise PDFIndexError("The linked local file must use the .pdf extension.")
     payload = {"pdf_path": pdf_text, "pages": clean_pages}
@@ -190,7 +203,7 @@ def save_pdf_index(
             os.fsync(handle.fileno())
         os.replace(temp_name, target)
         temp_name = None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise PDFIndexError("The local PDF index could not be saved.") from exc
     finally:
         if temp_name is not None:
