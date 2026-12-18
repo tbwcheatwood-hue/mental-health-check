@@ -820,6 +820,34 @@ class VisualOverhaulFlowTests(unittest.TestCase):
             self.root.tk.call("trace", "info", "variable", variable._name)
         )
 
+    def test_escape_pauses_question_and_selected_radio_repaints(self) -> None:
+        app = self.app
+        app.start_screen("phq2")
+        self.root.update()
+        selected_style: list[str] = []
+        unselected_style: list[str] = []
+        app.select_answer(1, 1)
+        self.root.update()
+        for radio, option in app.option_buttons[1]:
+            if option.value == 1:
+                selected_style.append(str(radio.cget("bg")))
+            else:
+                unselected_style.append(str(radio.cget("bg")))
+        self.assertTrue(selected_style and unselected_style)
+        self.assertNotEqual(selected_style[0], unselected_style[0])
+
+        self.assertEqual(app._on_escape_key(), "break")
+        self.root.update()
+        self.assertEqual(app.screen, "home")
+        self.assertEqual(app.session.answers, {})
+
+        app.start_screen("phq2")
+        app.toggle_focus_mode()
+        self.root.update()
+        self.assertEqual(app._on_escape_key(), "break")
+        self.root.update()
+        self.assertEqual(app.screen, "screeners")
+
     def test_copyable_icd10_code_writes_clipboard_and_shows_feedback(self) -> None:
         app = self.app
         app.navigate("workbench")

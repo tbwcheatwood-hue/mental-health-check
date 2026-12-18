@@ -337,6 +337,7 @@ class App:
         self._wheel_bound = False
         self._wheel_bindings: list[tuple[str, str]] = []
         self._focus_after_id: str | None = None
+        self._ensure_visible_after_id: str | None = None
         self._screener_refresh_after_id: str | None = None
         self._atmosphere_key: tuple[int, int, str, bool] | None = None
         self._syncing_screener_var = False
@@ -519,6 +520,7 @@ class App:
         self.root.bind("<Control-K>", self._on_command_palette_key)
         self.root.bind("<Control-Shift-W>", self._on_panic_key)
         self.root.bind("<Control-Shift-w>", self._on_panic_key)
+        self.root.bind("<Escape>", self._on_escape_key)
         self.root.bind("<Key>", self._on_focus_key, add="+")
 
     def _setup_ttk(self) -> None:
@@ -1013,14 +1015,32 @@ class App:
         for child in widget.winfo_children():
             self._bind_focus_scroll(child)
 
+    def _schedule_ensure_visible(self, widget: tk.Misc) -> None:
+        if self.closed:
+            return
+        if self._ensure_visible_after_id is not None:
+            try:
+                self.root.after_cancel(self._ensure_visible_after_id)
+            except tk.TclError:
+                pass
+        try:
+            self._ensure_visible_after_id = self.root.after_idle(
+                lambda w=widget: self._flush_ensure_visible(w)
+            )
+        except tk.TclError:
+            self._ensure_visible_after_id = None
+
+    def _flush_ensure_visible(self, widget: tk.Misc) -> None:
+        self._ensure_visible_after_id = None
+        if self.closed:
+            return
+        self._ensure_visible(widget)
+
     def _on_child_focus(self, event: tk.Event) -> None:
         target = event.widget
         if not isinstance(target, tk.Misc):
             return
-        try:
-            self.root.after_idle(lambda w=target: self._ensure_visible(w))
-        except tk.TclError:
-            pass
+        self._schedule_ensure_visible(target)
 
     def _ensure_visible(self, widget: tk.Misc) -> None:
         try:
@@ -1096,6 +1116,11 @@ class App:
         self.dsm_status_badge = None
         self.dsm_header_label = None
         self.dsm_error_label = None
+        self.dsm_search_entry = None
+        self.dsm_tree_rows = {}
+        self.dsm_left_pane = None
+        self.dsm_pane_sash = None
+        self._dsm_drag_start = None
         self.dsm_status_chips = {}
         self.dsm_criterion_chips = {}
         self.dsm_spec_code_label = None
@@ -1216,13 +1241,26 @@ class App:
 
         def adjust(event: tk.Event) -> None:
             try:
-                width = max(160, min(820, int(event.width) - 110))
+                page_width = int(event.width)
             except (TypeError, ValueError):
                 return
+            default_width = max(160, min(820, page_width - 110))
             for label in labels:
                 try:
-                    if label.winfo_exists():
-                        label.configure(wraplength=width)
+                    if not label.winfo_exists():
+                        continue
+                    parent_width = 0
+                    try:
+                        parent_width = int(label.master.winfo_width())
+                    except (tk.TclError, TypeError, ValueError):
+                        parent_width = 0
+                    # Fit each label to its own container so split panes and
+                    # cards do not inherit the full page width.
+                    if parent_width > 40:
+                        width = max(160, min(820, parent_width - 28))
+                    else:
+                        width = default_width
+                    label.configure(wraplength=width)
                 except tk.TclError:
                     pass
 
@@ -1289,7 +1327,11 @@ class App:
         self.render()
 
     def _cancel_scheduled_ui(self) -> None:
-        for attr in ("_focus_after_id", "_screener_refresh_after_id"):
+        for attr in (
+            "_focus_after_id",
+            "_ensure_visible_after_id",
+            "_screener_refresh_after_id",
+        ):
             after_id = getattr(self, attr, None)
             if after_id is None:
                 continue
@@ -1313,16 +1355,16 @@ class App:
             self._syncing_screener_var = False
 
     def _schedule_pending_focus(self) -> None:
-        key = self._pending_focus
-        self._pending_focus = None
-        if key is None:
-            return
         if self._focus_after_id is not None:
             try:
                 self.root.after_cancel(self._focus_after_id)
             except tk.TclError:
                 pass
             self._focus_after_id = None
+        key = self._pending_focus
+        self._pending_focus = None
+        if key is None:
+            return
 
         def move_focus() -> None:
             self._focus_after_id = None
@@ -1345,6 +1387,12 @@ class App:
                     target = self.buttons.get("submit")
             elif key == "screener_search":
                 target = getattr(self, "screener_search_entry", None)
+            elif key == "dsm_search":
+                target = getattr(self, "dsm_search_entry", None)
+            elif key.startswith("dsm_row_"):
+                rows = getattr(self, "dsm_tree_rows", {})
+                if isinstance(rows, dict):
+                    target = rows.get(key.removeprefix("dsm_row_"))
             if target is None:
                 target = self.buttons.get(key) or self.buttons.get("reset")
             if target is None:
@@ -1352,10 +1400,9 @@ class App:
             try:
                 if target.winfo_exists():
                     target.focus_set()
-                    if key == "screener_search" and isinstance(target, (tk.Entry, ttk.Entry)):
+                    if key in ("screener_search", "dsm_search") and isinstance(target, (tk.Entry, ttk.Entry)):
                         target.icursor("end")
-                    focused = target
-                    self.root.after_idle(lambda w=focused: self._ensure_visible(w))
+                    self._schedule_ensure_visible(target)
             except tk.TclError:
                 pass
 
@@ -1568,6 +1615,25 @@ class App:
         )
         summary.pack(fill="x", pady=(10, 0))
         self._responsive_wrap(summary, page, margin=66)
+
+    def _on_escape_key(self, _event: Any = None) -> str:
+        """Dismiss transient UI or pause the active screen."""
+
+        if self.closed:
+            return ""
+        if self.screen == "result" and self._copy_preview_open:
+            self.close_copy_preview()
+            return "break"
+        if self.screen == "question":
+            if self.focus_mode:
+                self.pause_focus()
+            else:
+                self.show_home()
+            return "break"
+        if self.screen in ("stressors", "cultural"):
+            self.open_screeners()
+            return "break"
+        return ""
 
     def _render_question(self) -> None:
         instrument = self.session.instrument
@@ -1815,11 +1881,11 @@ class App:
                     )
                     radio.bind(
                         "<Enter>",
-                        lambda _e=None, w=radio: w.configure(bg=SAGE_LIGHT) if str(w.cget("state")) != "disabled" else None,
+                        lambda _e=None, w=radio: self._set_option_hover_bg(w, True, question.number, option.value),
                     )
                     radio.bind(
                         "<Leave>",
-                        lambda _e=None, w=radio: w.configure(bg=SAGE_SELECTED if selected else SURFACE),
+                        lambda _e=None, w=radio: self._set_option_hover_bg(w, False, question.number, option.value),
                     )
                     row, column = divmod(option_index, 2)
                     radio.grid(
@@ -2608,6 +2674,19 @@ class App:
         self._pending_focus = "home"
         self.render()
 
+    def _set_option_hover_bg(
+        self, radio: tk.Radiobutton, hovering: bool, number: int, value: int
+    ) -> None:
+        try:
+            if hovering:
+                if str(radio.cget("state")) != "disabled":
+                    radio.configure(bg=SAGE_LIGHT)
+                return
+            selected = self.session.answers.get(number) == value
+            radio.configure(bg=SAGE_SELECTED if selected else SURFACE)
+        except tk.TclError:
+            pass
+
     def _refresh_option_visuals(self) -> None:
         for number, entries in self.option_buttons.items():
             var = self.question_vars.get(number)
@@ -2620,6 +2699,9 @@ class App:
                     radio.configure(
                         text=f"{'●' if selected else '○'}  {option.label}",
                         font=self.fonts["option_bold" if selected else "option"],
+                        bg=SAGE_SELECTED if selected else SURFACE,
+                        activebackground=SAGE_SELECTED,
+                        selectcolor=SAGE_SELECTED,
                     )
                 except tk.TclError:
                     pass
@@ -2715,6 +2797,7 @@ class App:
     # ------------------------------------------------------------------ close
     def _close_palette_window(self) -> None:
         window = getattr(self, "palette_window", None)
+        previous_focus = getattr(self, "_palette_prev_focus", None)
         self.palette_window = None
         self.palette_entry = None
         self.palette_listbox = None
@@ -2726,6 +2809,12 @@ class App:
                 if window.winfo_exists():
                     window.destroy()
             except tk.TclError:
+                pass
+        if not self.closed and not getattr(self, "_closing_guard", False):
+            try:
+                if previous_focus is not None and previous_focus.winfo_exists():
+                    previous_focus.focus_set()
+            except (tk.TclError, AttributeError):
                 pass
 
     def close(self) -> None:
@@ -3000,7 +3089,16 @@ class App:
         try:
             reset = self.buttons.get("reset")
             if reset is not None and reset.winfo_exists():
-                self.root.after_idle(reset.focus_set)
+                def focus_reset() -> None:
+                    if self.closed:
+                        return
+                    try:
+                        if reset.winfo_exists():
+                            reset.focus_set()
+                    except tk.TclError:
+                        pass
+
+                self.root.after_idle(focus_reset)
         except (tk.TclError, AttributeError):
             pass
 
@@ -3596,7 +3694,7 @@ class App:
             return
         self.focus_mode = False
         self.screen = "screeners"
-        self._pending_focus = None
+        self._pending_focus = "resume_screen" if self.has_partial_session() else None
         self.render()
 
     def _on_focus_key(self, event: Any) -> str:
@@ -3697,9 +3795,10 @@ class App:
         entries: list[tuple[tk.Radiobutton, Any]] = []
         for option_index, option in enumerate(instrument.question_options(question)):
             selected = current == option.value
+            option_key = "0" if option_index == 9 else str(option_index + 1)
             radio = tk.Radiobutton(
                 options_frame,
-                text=f"{'●' if selected else '○'}  {option_index + 1}. {option.label}",
+                text=f"{'●' if selected else '○'}  {option_key}. {option.label}",
                 variable=var,
                 value=option.value,
                 command=lambda number=question.number, value=option.value: self.select_answer(number, value),
@@ -3771,10 +3870,14 @@ class App:
         selected_value = var.get()
         for option_index, (radio, option) in enumerate(entries):
             selected = selected_value == option.value
+            option_key = "0" if option_index == 9 else str(option_index + 1)
             try:
                 radio.configure(
-                    text=f"{'●' if selected else '○'}  {option_index + 1}. {option.label}",
+                    text=f"{'●' if selected else '○'}  {option_key}. {option.label}",
                     font=self.fonts["option_bold" if selected else "option"],
+                    bg=SAGE_SELECTED if selected else SURFACE,
+                    activebackground=SAGE_SELECTED,
+                    selectcolor=SAGE_SELECTED,
                 )
             except tk.TclError:
                 pass
@@ -3821,6 +3924,7 @@ class App:
             return
         self.dsm_selected = disorder_id
         self.dsm_tab = "criteria"
+        self._pending_focus = f"dsm_row_{disorder_id}"
         work = self._dsm_work(disorder_id)
         disorder = bundle.disorder(disorder_id)
         if disorder_id not in self.dsm_hints_applied:
@@ -3841,6 +3945,7 @@ class App:
     def set_dsm_query(self, text: str) -> None:
         self.dsm_query = str(text or "").strip()
         if self.screen == "workbench":
+            self._pending_focus = "dsm_search"
             self.render()
 
     def capture_dsm_query(self) -> None:
@@ -3879,6 +3984,7 @@ class App:
         self.capture_dsm_query()
         self.dsm_tab = name
         if self.screen == "workbench":
+            self._pending_focus = f"dsm_tab_{name}"
             self.render()
 
     def set_dsm_age(self, text: str) -> None:
