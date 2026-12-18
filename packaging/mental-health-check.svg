@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Mental Health Check">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="20" x2="232" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#287168"/>
+      <stop offset="1" stop-color="#164540"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="56" fill="url(#bg)"/>
+  <path d="M128 50c-43 0-78 31-78 70 0 22 12 41 31 54l-9 37 41-22c5 1 10 1 15 1 43 0 78-31 78-70s-35-70-78-70z" fill="#FFFDF9"/>
+  <path d="M93 121l24 24 47-51" fill="none" stroke="#1F5B54" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="196" cy="62" r="13" fill="#E5A45C"/>
+</svg>
