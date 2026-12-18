@@ -266,9 +266,13 @@ def screeners_for_disorder(disorder: Mapping[str, Any]) -> tuple[str, ...]:
 def related_disorders(disorder: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
     bundle = load_schema_bundle()
     related: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for row in disorder.get("differential", []) or []:
+        if not isinstance(row, Mapping):
+            continue
         other_id = row.get("disorder_id")
-        if other_id and bundle.has_disorder(str(other_id)):
+        if other_id and str(other_id) not in seen and bundle.has_disorder(str(other_id)):
+            seen.add(str(other_id))
             related.append(bundle.disorder(str(other_id)))
     return tuple(related)
 
@@ -415,9 +419,19 @@ def validate_schema() -> list[str]:
                     problems.append(f"Disorder {did} criterion {cid} has an invalid min_count.")
                 if "min_age" in criterion and int(criterion["min_age"]) < 0:
                     problems.append(f"Disorder {did} criterion {cid} has an invalid min_age.")
+            elif kind == "onset":
+                if "max_age" in criterion and int(criterion["max_age"]) < 0:
+                    problems.append(f"Disorder {did} criterion {cid} has an invalid max_age.")
             elif kind in ("multi_setting", "impairment", "functional_impact"):
                 if "min_settings" in criterion and int(criterion["min_settings"]) < 1:
                     problems.append(f"Disorder {did} criterion {cid} has an invalid min_settings.")
+            elif kind not in ("symptom_count", "duration", "exclusion"):
+                problems.append(f"Disorder {did} criterion {cid} has unknown kind {kind!r}.")
+            if kind == "duration":
+                if "min_exclusive" in criterion and not isinstance(criterion["min_exclusive"], bool):
+                    problems.append(f"Disorder {did} criterion {cid} needs boolean min_exclusive.")
+                if "max_inclusive" in criterion and not isinstance(criterion["max_inclusive"], bool):
+                    problems.append(f"Disorder {did} criterion {cid} needs boolean max_inclusive.")
         subtypes = disorder.get("subtypes", []) or []
         subtype_ids = [item.get("id") for item in subtypes if isinstance(item, Mapping)]
         if len(set(subtype_ids)) != len(subtypes) or any(not item for item in subtype_ids):

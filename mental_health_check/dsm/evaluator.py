@@ -133,6 +133,18 @@ def _checked_items(answer: Any) -> set[str]:
     return set()
 
 
+def _answer_present(answer: Any) -> bool:
+    """True when an answer container was explicitly supplied by the caller."""
+
+    if answer is None:
+        return False
+    if isinstance(answer, (Mapping, list, tuple, set, frozenset)):
+        return True
+    if isinstance(answer, (str, bytes, bytearray)):
+        return bool(_checked_items(answer))
+    return False
+
+
 def _as_bool(value: Any) -> bool | None:
     if value is None:
         return None
@@ -231,9 +243,12 @@ def _evaluate_criterion(
             if group_results:
                 if count == 0:
                     first_min = min(item[2] for item in group_results)
+                    detail = f"0/{total} checked; need {first_min} from one symptom group"
+                    if required_any:
+                        detail += "; a required core item is not checked"
                     return CriterionStatus(
-                        cid, label, kind, UNCHECKED,
-                        f"0/{total} checked; need {first_min} from one symptom group",
+                        cid, label, kind, NOT_MET if _answer_present(answer) else UNCHECKED,
+                        detail,
                         met_count=0, min_count=first_min,
                         checked_count=0, total_count=total,
                     )
@@ -265,9 +280,12 @@ def _evaluate_criterion(
                     checked_count=count, total_count=total,
                 )
         if count == 0:
+            detail = f"0/{total} checked; need {min_count}"
+            if required_any:
+                detail += "; a required core item is not checked"
             return CriterionStatus(
-                cid, label, kind, UNCHECKED,
-                f"0/{total} checked; need {min_count}",
+                cid, label, kind, NOT_MET if _answer_present(answer) else UNCHECKED,
+                detail,
                 met_count=count, min_count=min_count,
                 checked_count=0, total_count=total,
             )
@@ -445,15 +463,27 @@ def _evaluate_criterion(
             and not isinstance(answer, bool)
             and "min_count" in criterion
         ):
-            if not math.isfinite(float(answer)) or answer < 0:
+            try:
+                numeric_answer = float(answer)
+            except (TypeError, ValueError, OverflowError):
+                return CriterionStatus(cid, label, kind, UNCHECKED, "enter a whole-number count")
+            if not math.isfinite(numeric_answer) or numeric_answer < 0:
                 return CriterionStatus(cid, label, kind, UNCHECKED, "enter a non-negative count")
+            if not numeric_answer.is_integer():
+                return CriterionStatus(cid, label, kind, UNCHECKED, "enter a whole-number count")
+            if min_age is not None and age is None:
+                return CriterionStatus(
+                    cid, label, kind, UNCHECKED,
+                    f"age needed to verify the minimum age {int(min_age)}",
+                )
             minimum = int(criterion.get("min_count", 1))
-            if answer >= minimum:
-                return CriterionStatus(cid, label, kind, MET, f"{answer:g}/{minimum} recorded")
-            if answer > 0:
+            count_value = int(numeric_answer)
+            if count_value >= minimum:
+                return CriterionStatus(cid, label, kind, MET, f"{count_value}/{minimum} recorded")
+            if count_value > 0:
                 return CriterionStatus(
                     cid, label, kind, PARTIAL,
-                    f"{answer:g}/{minimum} needed; below the required count",
+                    f"{count_value}/{minimum} needed; below the required count",
                 )
             return CriterionStatus(cid, label, kind, NOT_MET, "criterion recorded as absent")
         flag = _as_bool(answer)
@@ -497,8 +527,10 @@ def evaluate_disorder(
 
     if isinstance(disorder_or_id, str):
         disorder = load_schema_bundle().disorder(disorder_or_id)
-    else:
+    elif isinstance(disorder_or_id, Mapping):
         disorder = disorder_or_id
+    else:
+        raise ValueError("Disorder must be a mapping or a disorder id.")
     if answers is None:
         answers = {}
     if not isinstance(answers, Mapping):
@@ -630,24 +662,45 @@ def screener_hints(
             raise ValueError(
                 "Screener answers must be non-negative whole numbers or None."
             )
-    disorder = (
-        load_schema_bundle().disorder(disorder_or_id)
-        if isinstance(disorder_or_id, str)
-        else disorder_or_id
-    )
+    if isinstance(disorder_or_id, str):
+        disorder = load_schema_bundle().disorder(disorder_or_id)
+    elif isinstance(disorder_or_id, Mapping):
+        disorder = disorder_or_id
+    else:
+        raise ValueError("Disorder must be a mapping or a disorder id.")
     hints: dict[str, dict[str, Any]] = {}
-    for criterion_id, spec in (disorder.get("screener_hints") or {}).items():
-        if spec.get("screener") != screener_id:
+    hint_map = disorder.get("screener_hints")
+    if not isinstance(hint_map, Mapping):
+        return hints
+    for criterion_id, spec in hint_map.items():
+        if not isinstance(spec, Mapping) or spec.get("screener") != screener_id:
+            continue
+        spec_items = spec.get("items")
+        if not isinstance(spec_items, Mapping):
             continue
         items: list[str] = []
-        for item_id, rule in (spec.get("items") or {}).items():
+        for item_id, rule in spec_items.items():
             if not isinstance(rule, Mapping):
                 continue
-            question_index = int(rule.get("question", 1)) - 1
+            try:
+                question_index = int(rule.get("question", 1)) - 1
+                min_value = int(rule.get("min_value", 1))
+            except (TypeError, ValueError):
+                continue
+            if min_value < 0:
+                continue
             if 0 <= question_index < len(answers):
                 value = answers[question_index]
-                if value is not None and value >= int(rule.get("min_value", 1)):
-                    items.append(item_id)
+                if value is None or value < min_value:
+                    continue
+                max_rule = rule.get("max_value")
+                if max_rule is not None:
+                    try:
+                        if value > int(max_rule):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                items.append(str(item_id))
         if items:
             hints[criterion_id] = {
                 "screener": screener_id,

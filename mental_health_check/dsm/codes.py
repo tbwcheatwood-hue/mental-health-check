@@ -77,11 +77,11 @@ def resolve_specifiers(
                 clean[group_id] = chosen
         return clean
 
-    if not isinstance(selected, Sequence):
+    if not isinstance(selected, (Sequence, set, frozenset)):
         raise CodeResolutionError(
             "Specifier selections must map group ids to option lists or be a list of option ids."
         )
-    # Flat sequence of option ids: find the owning group for each option.
+    # Flat series of option ids: find the owning group for each option.
     for option_id in dict.fromkeys(selected):
         if not isinstance(option_id, str):
             raise CodeResolutionError(
