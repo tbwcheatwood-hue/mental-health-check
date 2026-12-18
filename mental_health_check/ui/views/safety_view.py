@@ -23,7 +23,12 @@ RESOURCE_POINTS = (
 
 def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, bg: str | None = None, **kwargs: Any) -> tk.Label:
     palette = app.palette
-    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg or palette.bg, anchor="w", justify="left", **kwargs)
+    if bg is None:
+        try:
+            bg = str(parent.cget("bg"))
+        except tk.TclError:
+            bg = palette.bg
+    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg, anchor="w", justify="left", **kwargs)
 
 
 def _btn(app: Any, parent: tk.Misc, text: str, command: Any, key: str, kind: str = "secondary") -> tk.Button:
@@ -45,14 +50,16 @@ def render(app: Any, page: tk.Frame) -> None:
     palette = app.palette
     _lbl(app, page, "CRISIS & SAFETY", font="overline", fg=palette.accent).pack(fill="x")
     _lbl(app, page, "Crisis and safety", font="page_title").pack(fill="x", pady=(4, 4))
-    _lbl(
+    intro = _lbl(
         app,
         page,
         "Always available from the sidebar, the persistent urgent-help panel, and the crisis "
         "banner. Building a safety plan here works offline.",
         fg=palette.muted,
         wraplength=700,
-    ).pack(fill="x")
+    )
+    intro.pack(fill="x")
+    app._responsive_wrap(intro, page, margin=80)
 
     resource = tk.Frame(page, bg=palette.urgent_bg, highlightthickness=1, highlightbackground=palette.urgent_border, padx=16, pady=12)
     resource.pack(fill="x", pady=(12, 0))
@@ -117,12 +124,11 @@ def render(app: Any, page: tk.Frame) -> None:
 
     actions = tk.Frame(card, bg=palette.surface)
     actions.pack(fill="x", pady=(10, 0))
-    _btn(app, actions, "Save safety plan", app.save_safety_plan, key="save_safety_plan", kind="primary").pack(side="left")
+    _btn(app, actions, "Save safety plan", app.save_safety_plan_click, key="save_safety_plan", kind="primary").pack(side="left")
     _btn(app, actions, "Clear plan fields", app.clear_safety_plan_fields, key="clear_safety_plan").pack(side="left", padx=(8, 0))
     tk.Label(card, textvariable=app.safety_status_text, font=app.fonts["small_bold"], fg=palette.accent_dark, bg=palette.surface, anchor="w").pack(fill="x", pady=(8, 0))
 
     actions2 = tk.Frame(page, bg=palette.bg)
     actions2.pack(fill="x", pady=(12, 0))
-    idx = next((i for i, (key, _l, _icon) in enumerate((("settings", "", ""),))), 0)
     _btn(app, actions2, "Open Privacy & Settings", app.open_settings, key="safety_open_settings", kind="ghost").pack(side="left")
     _btn(app, actions2, "Back to overview", app.show_home, key="safety_back_home", kind="ghost").pack(side="left", padx=(8, 0))

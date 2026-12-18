@@ -6,17 +6,23 @@ import tkinter as tk
 from typing import Any, Callable
 
 from ... import adaptive
-from ...instruments import list_instruments
+from ...instruments import CATEGORY_ORDER, categories, search_instruments
 from ..widgets.charts import draw_bar_chart, draw_radar_chart, draw_severity_gauge
 
 
 def _label(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, **kwargs: Any) -> tk.Label:
+    bg = kwargs.pop("bg", None)
+    if bg is None:
+        try:
+            bg = str(parent.cget("bg"))
+        except tk.TclError:
+            bg = app.palette.bg
     label = tk.Label(
         parent,
         text=text,
         font=app.fonts[font],
         fg=fg or app.palette.ink,
-        bg=app.palette.bg,
+        bg=bg,
         anchor="w",
         justify="left",
         **kwargs,
@@ -96,9 +102,9 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
     intro = _label(
         app,
         page,
-        "Stage 1 is a 13-domain cross-cutting check. It can recommend validated screeners. "
-        "You can also start any validated screener directly. The cross-cutting check is "
-        "not a diagnosis, and the screens stay separate.",
+        f"Browse {sum(len(items) for _name, items in categories())} validated screeners by category or search. "
+        "Stage 1 is a 13-domain cross-cutting check that can recommend screeners. "
+        "The cross-cutting check is not a diagnosis, and screens stay separate.",
         fg=palette.muted,
     )
     intro.pack(fill="x")
@@ -153,23 +159,119 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
         _compact_button(app, summary[1], "View Stage 1 result", app.show_cc_result, kind="secondary", key="view_cc_result").pack(anchor="w")
 
     _label(app, page, "VALIDATED SCREENERS", font="overline", fg=palette.accent).pack(fill="x", pady=(20, 4))
-    for instrument in list_instruments():
-        card, inner = _card(app, page)
-        card.pack(fill="x", pady=(0, 10))
-        top = tk.Frame(inner, bg=palette.surface)
-        top.pack(fill="x")
-        _label(app, top, instrument.title, font="card_title").pack(side="left")
-        _label(app, top, "2 questions · about 1 minute", font="small", fg=palette.muted).pack(side="right")
-        desc = _label(app, inner, instrument.home_description, fg=palette.muted)
-        desc.pack(fill="x", pady=(2, 10))
-        app._responsive_wrap(desc, page, margin=60)
+
+    search_var = tk.StringVar(master=app.root, value=getattr(app, "screener_query", ""))
+    app.screener_search_var = search_var
+    search_row = tk.Frame(page, bg=palette.bg)
+    search_row.pack(fill="x", pady=(2, 8))
+    _label(app, search_row, "Search", font="small_bold", fg=palette.muted).pack(side="left", padx=(0, 8))
+    search_entry = tk.Entry(
+        search_row,
+        textvariable=search_var,
+        font=app.fonts["body"],
+        bg=palette.surface,
+        fg=palette.ink,
+        insertbackground=palette.ink,
+        relief="flat",
+        highlightthickness=2,
+        highlightbackground=palette.border,
+        highlightcolor=palette.focus,
+    )
+    search_entry.pack(side="left", fill="x", expand=True)
+    app.screener_search_entry = search_entry
+    _label(
+        app,
+        search_row,
+        "Try: sleep, alcohol, panic, bipolar, PTSD",
+        font="small",
+        fg=palette.muted,
+    ).pack(side="left", padx=(8, 0))
+
+    def on_search(*_args: Any) -> None:
+        app.screener_query = search_var.get()
+        app.screener_category = app.screener_category or "All"
+        app.screen = "screeners"
+        app._pending_focus = "screener_search"
+        app.render()
+
+    search_var.trace_add("write", on_search)
+
+    pills = tk.Frame(page, bg=palette.bg)
+    pills.pack(fill="x", pady=(0, 6))
+    category_options = ["All", *CATEGORY_ORDER]
+    for index, category_name in enumerate(category_options):
+        selected = (app.screener_category or "All") == category_name
+        slug = category_name.lower().replace(" & ", "_and_").replace(" ", "_")
         _compact_button(
             app,
-            inner,
+            pills,
+            category_name,
+            lambda name=category_name: setattr(app, "screener_category", name) or app.render(),
+            kind="primary" if selected else "secondary",
+            key=f"category_{slug}",
+            padx=9,
+            pady=5,
+        ).grid(row=index // 5, column=index % 5, sticky="ew", padx=(0, 6), pady=(0, 6))
+        pills.grid_columnconfigure(index % 5, weight=1, uniform="category_col")
+
+    query = search_var.get().strip()
+    matches = list(search_instruments(query))
+    active_category = app.screener_category or "All"
+    if query:
+        active_category = "All"
+    elif active_category != "All":
+        matches = [item for item in matches if item.category == active_category]
+
+    _label(
+        app,
+        page,
+        f"Showing {len(matches)} screener(s)"
+        + (f" · {active_category}" if active_category != "All" else "")
+        + (f" · matching “{query}”" if query else ""),
+        font="small_bold",
+        fg=palette.accent_dark,
+    ).pack(fill="x", pady=(2, 4))
+
+    if not matches:
+        empty = _label(
+            app,
+            page,
+            "No screeners match this search. Try a symptom word such as “sleep”, “panic”, or “alcohol”.",
+            fg=palette.muted,
+        )
+        empty.pack(fill="x", pady=(6, 10))
+    for instrument in matches:
+        card, inner = _card(app, page, padx=14, pady=10)
+        card.pack(fill="x", pady=(0, 8))
+        minutes = instrument.estimated_minutes
+        minutes_text = str(int(minutes)) if float(minutes).is_integer() else f"{minutes:g}"
+        row = tk.Frame(inner, bg=palette.surface)
+        row.pack(fill="x")
+        info = tk.Label(
+            row,
+            text=(
+                f"{instrument.title}  ·  {instrument.item_count} questions · "
+                f"~{minutes_text} min · {instrument.brief_or_full}\n"
+                f"{instrument.category} · {instrument.short_name} — {instrument.home_description}"
+            ),
+            font=app.fonts["small"],
+            fg=palette.ink,
+            bg=palette.surface,
+            anchor="w",
+            justify="left",
+            wraplength=560,
+        )
+        setattr(info, "_mh_wrap_bound", True)
+        info.pack(side="left", fill="x", expand=True)
+        _compact_button(
+            app,
+            row,
             f"Start {instrument.screen_name.lower()}",
             lambda instrument_id=instrument.id: app.start_screen(instrument_id),
             key=f"start_{instrument.id}",
-        ).pack(anchor="w")
+            padx=10,
+            pady=6,
+        ).pack(side="right", padx=(8, 0))
 
     _compact_button(app, page, "Back to overview", app.show_home, kind="ghost", key="back_to_home").pack(anchor="w", pady=(10, 0))
 
@@ -184,6 +286,7 @@ def _render_scale_items(
     variables: dict[str, tk.IntVar],
     buttons: dict[str, list[tuple[tk.Radiobutton, int]]],
     on_change: Callable[[str, int], None],
+    initial: dict[str, int | None] | None = None,
 ) -> None:
     palette = app.palette
     current_domain = None
@@ -209,7 +312,8 @@ def _render_scale_items(
         )
         qlabel.pack(fill="x", pady=(0, 4))
         app._responsive_wrap(qlabel, page, margin=120)
-        var = tk.IntVar(master=app.root, value=-1)
+        current = None if initial is None else initial.get(item_id)
+        var = tk.IntVar(master=app.root, value=-1 if current is None else int(current))
         variables[item_id] = var
         choices = tk.Frame(row, bg=palette.surface)
         choices.pack(fill="x")
@@ -248,6 +352,46 @@ def _render_scale_items(
             entries.append((radio, index))
         buttons[item_id] = entries
 
+        def make_key_handler(iid: str, idx: int) -> Callable[[tk.Event], str]:
+            def handle(event: tk.Event) -> str:
+                char = str(getattr(event, "char", "") or "")
+                keysym = str(getattr(event, "keysym", "") or "")
+                token = char if char.isdigit() else keysym
+                if token.isdigit():
+                    target_index = int(token)
+                    if not 0 <= target_index < len(scale):
+                        return ""
+                elif keysym in ("Left", "Up"):
+                    target_index = (idx - 1) % len(scale)
+                elif keysym in ("Right", "Down"):
+                    target_index = (idx + 1) % len(scale)
+                else:
+                    return ""
+                group = buttons.get(iid, [])
+                if not 0 <= target_index < len(group):
+                    return ""
+                target_radio, target_value = group[target_index]
+                try:
+                    variables[iid].set(target_value)
+                except tk.TclError:
+                    pass
+                on_change(iid, target_value)
+                try:
+                    if target_radio.winfo_exists():
+                        target_radio.focus_set()
+                except tk.TclError:
+                    pass
+                return "break"
+            return handle
+
+        for option_index, (radio, _value) in enumerate(entries):
+            handler = make_key_handler(item_id, option_index)
+            for sequence in (
+                "<Left>", "<Right>", "<Up>", "<Down>",
+                "<Key-0>", "<Key-1>", "<Key-2>", "<Key-3>", "<Key-4>",
+            ):
+                radio.bind(sequence, handler)
+
 
 def render_cross_cutting(app: Any, page: tk.Frame) -> None:
     palette = app.palette
@@ -280,6 +424,7 @@ def render_cross_cutting(app: Any, page: tk.Frame) -> None:
         variables=app.cross_vars,
         buttons=app.cross_buttons,
         on_change=app.set_cross_answer,
+        initial=app.cc_state,
     )
     hint = tk.Label(
         page,
@@ -306,7 +451,15 @@ def render_cross_cutting_result(app: Any, page: tk.Frame) -> None:
     palette = app.palette
     result = app.cc_result
     if result is None:
-        _label(app, page, "No Stage 1 result yet.", fg=palette.muted).pack(fill="x")
+        _label(app, page, "STAGE 1", font="overline", fg=palette.accent).pack(fill="x")
+        _label(app, page, "No Stage 1 result yet.", font="body_bold").pack(fill="x", pady=(6, 4))
+        _label(
+            app,
+            page,
+            "Complete the cross-cutting check to see a profile. A skipped answer is never counted as zero.",
+            fg=palette.muted,
+        ).pack(fill="x", pady=(0, 10))
+        _compact_button(app, page, "Back to screeners", app.open_screeners, key="back_to_screeners").pack(anchor="w")
         return
     _label(app, page, "STAGE 1 RESULT · 13 DOMAINS", font="overline", fg=palette.accent).pack(fill="x")
     _label(app, page, "Cross-cutting profile", font="page_title").pack(fill="x", pady=(4, 4))
@@ -434,6 +587,7 @@ def render_whodas(app: Any, page: tk.Frame) -> None:
         variables=app.whodas_vars,
         buttons=app.whodas_buttons,
         on_change=app.set_whodas_answer,
+        initial=app.whodas_state,
     )
     hint = tk.Label(
         page,
@@ -457,6 +611,15 @@ def render_whodas_result(app: Any, page: tk.Frame) -> None:
     palette = app.palette
     result = app.whodas_result
     if result is None:
+        _label(app, page, "FUNCTIONAL IMPACT", font="overline", fg=palette.accent).pack(fill="x")
+        _label(app, page, "No functioning result yet.", font="body_bold").pack(fill="x", pady=(6, 4))
+        _label(
+            app,
+            page,
+            "Complete the daily functioning check to see a result. A skipped answer is never counted as zero.",
+            fg=palette.muted,
+        ).pack(fill="x", pady=(0, 10))
+        _compact_button(app, page, "Back to screeners", app.open_screeners, key="back_to_screeners").pack(anchor="w")
         return
     _label(app, page, "FUNCTIONAL IMPACT RESULT", font="overline", fg=palette.accent).pack(fill="x")
     _label(app, page, "Daily functioning profile", font="page_title").pack(fill="x", pady=(4, 4))
@@ -573,7 +736,7 @@ def render_stressors(app: Any, page: tk.Frame) -> None:
     actions = tk.Frame(page, bg=palette.bg)
     actions.pack(fill="x", pady=(14, 0))
     _compact_button(app, actions, "Back to screeners", app.open_screeners, kind="secondary", key="back_to_screeners").pack(side="left")
-    _compact_button(app, actions, "Save context for this session", app.save_context, key="save_context").pack(side="right")
+    _compact_button(app, actions, "Save context for this session", app.save_context_click, key="save_context").pack(side="right")
 
 
 def render_cultural(app: Any, page: tk.Frame) -> None:
@@ -618,4 +781,4 @@ def render_cultural(app: Any, page: tk.Frame) -> None:
     actions = tk.Frame(page, bg=palette.bg)
     actions.pack(fill="x", pady=(14, 0))
     _compact_button(app, actions, "Back to screeners", app.open_screeners, kind="secondary", key="back_to_screeners").pack(side="left")
-    _compact_button(app, actions, "Save cultural context", app.save_cultural, key="save_cultural").pack(side="right")
+    _compact_button(app, actions, "Save cultural context", app.save_cultural_click, key="save_cultural").pack(side="right")

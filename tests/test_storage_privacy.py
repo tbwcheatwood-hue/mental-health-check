@@ -5,12 +5,19 @@ from __future__ import annotations
 import builtins
 import io
 import json
+import logging
 import os
+import socket
+import subprocess
 import tempfile
 import tkinter as tk
 import unittest
+import urllib.request
+import webbrowser
 from pathlib import Path
 from unittest import mock
+
+import mental_health_check.storage.vault as vault_module
 
 from mental_health_check.adaptive import (
     AssessmentError,
@@ -83,6 +90,16 @@ class EphemeralStoreTests(unittest.TestCase):
             Path, "write_text", blocked("Path.write_text")
         ), mock.patch.object(Path, "write_bytes", blocked("Path.write_bytes")), mock.patch.object(
             Path, "mkdir", blocked("Path.mkdir")
+        ), mock.patch.object(socket, "socket", blocked("socket.socket")), mock.patch.object(
+            socket, "create_connection", blocked("socket.create_connection")
+        ), mock.patch.object(
+            urllib.request, "urlopen", blocked("urllib.request.urlopen")
+        ), mock.patch.object(
+            webbrowser, "open", blocked("webbrowser.open")
+        ), mock.patch.object(
+            subprocess, "Popen", blocked("subprocess.Popen")
+        ), mock.patch.object(
+            logging.Logger, "_log", blocked("logging.Logger._log")
         ):
             store.add_record(record)
             store.add_dsm_entry({"disorder_id": "mdd", "status": "partial"})
@@ -127,6 +144,8 @@ class VaultTests(unittest.TestCase):
         self.assertTrue(vault.exists)
         self.assertTrue(vault.unlocked)
         self.assertEqual(vault.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(vault.path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertGreaterEqual(vault_module.KDF_ITERATIONS, 600_000)
         with self.assertRaises(VaultError):
             vault.create(self.passphrase)  # existing vault not overwritten by default
 
@@ -150,7 +169,8 @@ class VaultTests(unittest.TestCase):
         envelope = json.loads(raw)
         self.assertEqual(envelope["version"], 1)
         self.assertEqual(envelope["kdf"], "pbkdf2-sha256")
-        self.assertGreaterEqual(envelope["iterations"], 10_000)
+        self.assertEqual(envelope["iterations"], vault_module.KDF_ITERATIONS)
+        self.assertGreaterEqual(envelope["iterations"], 600_000)
         self.assertIn("ciphertext", envelope)
         self.assertIn("tag", envelope)
         for secret in (
@@ -215,6 +235,92 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(vault.unlocked)
         vault.wipe()  # idempotent
 
+    def test_existing_parent_permissions_are_not_changed(self) -> None:
+        parent = Path(self._tmp.name) / "shared-parent"
+        parent.mkdir()
+        os.chmod(parent, 0o755)
+        vault = Vault(parent / "vault.json")
+        vault.create(self.passphrase)
+        self.assertEqual(parent.stat().st_mode & 0o777, 0o755)
+        self.assertEqual((parent / "vault.json").stat().st_mode & 0o777, 0o600)
+
+    def test_failed_unlock_clears_previous_unlocked_state(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        vault.add_record({"kind": "screening", "instrument_id": "phq2", "score": 3})
+        self.assertTrue(vault.unlocked)
+        with self.assertRaises(InvalidPassphraseError):
+            vault.unlock("wrong passphrase")
+        self.assertTrue(vault.locked)
+        with self.assertRaises(VaultLockedError):
+            vault.records()
+
+    def test_failed_create_and_save_roll_back_and_remove_temp(self) -> None:
+        vault = Vault(self.path)
+        temp = self.path.with_name("vault.json.tmp")
+        with mock.patch.object(
+            vault_module.os, "replace", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(VaultError):
+                vault.create(self.passphrase)
+        self.assertFalse(vault.unlocked)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(temp.exists())
+
+        vault.create(self.passphrase)
+        vault.add_record({"kind": "screening", "instrument_id": "phq2", "score": 3})
+        with mock.patch.object(
+            vault_module.os, "replace", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(VaultError):
+                vault.add_record({"kind": "screening", "instrument_id": "phq2", "score": 9})
+        self.assertEqual([item["score"] for item in vault.records()], [3])
+        self.assertFalse(temp.exists())
+        reopened = Vault(self.path)
+        reopened.unlock(self.passphrase)
+        self.assertEqual([item["score"] for item in reopened.records()], [3])
+
+    def test_malformed_envelope_fields_raise_format_error(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        base = json.loads(self.path.read_text(encoding="utf-8"))
+        vault.lock()
+        mutations = (
+            ("version-string", {"version": "1"}),
+            ("version-bool", {"version": True}),
+            ("kdf", {"kdf": "scrypt"}),
+            ("iterations-string", {"iterations": "120000"}),
+            ("iterations-bool", {"iterations": True}),
+            ("iterations-low", {"iterations": 9_999}),
+            ("iterations-high", {"iterations": 5_000_001}),
+            ("salt-bad-base64", {"salt": "!!!"}),
+            ("salt-short", {"salt": "AAAA"}),
+            ("nonce-short", {"nonce": "AAAA"}),
+            ("tag-short", {"tag": "AAAA"}),
+            ("missing-tag", {"tag": None}),
+        )
+        for name, change in mutations:
+            with self.subTest(case=name):
+                envelope = json.loads(json.dumps(base))
+                envelope.update(change)
+                if change.get("tag") is None and "tag" in change:
+                    envelope.pop("tag", None)
+                self.path.write_text(json.dumps(envelope), encoding="utf-8")
+                broken = Vault(self.path)
+                with self.assertRaises(VaultFormatError):
+                    broken.unlock(self.passphrase)
+                self.assertTrue(broken.locked)
+
+    def test_wipe_removes_vault_and_temp_file(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        temp = self.path.with_name("vault.json.tmp")
+        temp.write_text("stale temporary data", encoding="utf-8")
+        vault.wipe()
+        self.assertFalse(self.path.exists())
+        self.assertFalse(temp.exists())
+        self.assertFalse(vault.unlocked)
+
     def test_default_vault_path_env_override(self) -> None:
         with mock.patch.dict(os.environ, {"MHC_VAULT_PATH": "/tmp/custom-mhc-vault.json"}):
             self.assertEqual(default_vault_path(), Path("/tmp/custom-mhc-vault.json"))
@@ -223,6 +329,97 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(
                 default_vault_path(), Path("/tmp/mhc-xdg/mental-health-check/vault.json")
             )
+
+    def test_kdf_floor_corrupt_binary_and_oversized_vault_are_rejected(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        base = json.loads(self.path.read_text(encoding="utf-8"))
+        vault.lock()
+        weak = json.loads(json.dumps(base))
+        weak["iterations"] = vault_module.MIN_ITERATIONS - 1
+        self.path.write_text(json.dumps(weak), encoding="utf-8")
+        with self.assertRaises(VaultFormatError):
+            Vault(self.path).unlock(self.passphrase)
+        # Non-UTF-8 / corrupt binary files give a format error, not a traceback.
+        self.path.write_bytes(b"\xff\xfe\x00not a vault\x00")
+        with self.assertRaises(VaultFormatError):
+            Vault(self.path).unlock(self.passphrase)
+        # Oversized files are rejected before decoding or KDF work.
+        self.path.write_text(json.dumps(base), encoding="utf-8")
+        with mock.patch.object(vault_module, "MAX_VAULT_BYTES", 8):
+            with self.assertRaises(VaultFormatError):
+                Vault(self.path).unlock(self.passphrase)
+
+    def test_atomic_save_uses_unique_private_temp_and_wipe_cleans_all_temps(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        parent = self.path.parent
+        opened: list[str] = []
+        real_open = os.open
+
+        def recording_open(path, flags, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(vault_module.os, "open", side_effect=recording_open):
+            vault.add_record({"kind": "screening", "instrument_id": "phq2", "score": 3})
+        temp_paths = [item for item in opened if item.endswith(".tmp")]
+        self.assertEqual(len(temp_paths), 1)
+        self.assertNotEqual(Path(temp_paths[0]).name, "vault.json.tmp")
+        self.assertEqual([p.name for p in parent.iterdir()], ["vault.json"])
+
+        # Stale legacy and unique temp files are both wiped.
+        legacy = parent / "vault.json.tmp"
+        unique = parent / ".vault.json.123.abc.tmp"
+        legacy.write_text("stale", encoding="utf-8")
+        unique.write_text("stale", encoding="utf-8")
+        vault.wipe()
+        self.assertFalse(self.path.exists())
+        self.assertFalse(legacy.exists())
+        self.assertFalse(unique.exists())
+        self.assertFalse(vault.unlocked)
+
+    def test_failed_overwrite_keeps_existing_vault_and_clears_no_state(self) -> None:
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        vault.set_notes("original note")
+        with mock.patch.object(vault_module.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(VaultError):
+                vault.create("new passphrase", overwrite=True)
+        # Existing file is intact and the live vault still has its original data.
+        self.assertEqual(vault.notes(), "original note")
+        self.assertEqual([p.name for p in self.path.parent.iterdir()], ["vault.json"])
+        reopened = Vault(self.path)
+        reopened.unlock(self.passphrase)
+        self.assertEqual(reopened.notes(), "original note")
+
+    def test_setters_keep_defensive_copies_of_nested_values(self) -> None:
+        plan = {"warning_signs": ["a"], "supports": ["sister"]}
+        store = EphemeralStore()
+        store.set_safety_plan(plan)
+        plan["warning_signs"].append("mutated")
+        got = store.safety_plan()
+        got["supports"].append("mutated")
+        self.assertEqual(store.safety_plan(), {"warning_signs": ["a"], "supports": ["sister"]})
+        settings = {"theme": ["dark"]}
+        store.set_settings(settings)
+        settings["theme"].append("light")
+        self.assertEqual(store.settings(), {"theme": ["dark"]})
+        context = {"idioms": ["heavy"]}
+        store.set_cultural_context(context)
+        context["idioms"].append("cold")
+        self.assertEqual(store.cultural_context(), {"idioms": ["heavy"]})
+
+        vault = Vault(self.path)
+        vault.create(self.passphrase)
+        vault_plan = {"warning_signs": ["a"]}
+        vault.set_safety_plan(vault_plan)
+        vault_plan["warning_signs"].append("mutated")
+        vault.set_settings({"theme": ["dark"]})
+        reopened = Vault(self.path)
+        reopened.unlock(self.passphrase)
+        self.assertEqual(reopened.safety_plan(), {"warning_signs": ["a"]})
+        self.assertEqual(reopened.settings(), {"theme": ["dark"]})
 
 
 class AdaptiveScoringTests(unittest.TestCase):
@@ -260,15 +457,17 @@ class AdaptiveScoringTests(unittest.TestCase):
         self.assertEqual(len(data["domains"]), 13)
 
     def test_cross_cutting_risk_domain_any_nonzero_triggers(self) -> None:
-        result = score_cross_cutting(cc_answers(sui_1=1))
-        self.assertTrue(result.acute_risk)
-        self.assertEqual(result.risk_domains, ("suicidal_ideation",))
-        self.assertIn("suicidal_ideation", result.elevated_domains)
-        flagged, reasons = acute_risk_signal(cross_cutting=result)
-        self.assertTrue(flagged)
-        self.assertTrue(reasons)
-        self.assertEqual(result.domain("suicidal_ideation").notice, result.domain("suicidal_ideation").notice)
-        self.assertTrue(result.domain("suicidal_ideation").notice)
+        for item_id in ("sui_1", "sui_2"):
+            for value in (1, 2, 3, 4):
+                with self.subTest(item=item_id, value=value):
+                    result = score_cross_cutting(cc_answers(**{item_id: value}))
+                    self.assertTrue(result.acute_risk)
+                    self.assertEqual(result.risk_domains, ("suicidal_ideation",))
+                    self.assertIn("suicidal_ideation", result.elevated_domains)
+                    flagged, reasons = acute_risk_signal(cross_cutting=result)
+                    self.assertTrue(flagged)
+                    self.assertTrue(reasons)
+                    self.assertTrue(result.domain("suicidal_ideation").notice)
 
     def test_whodas_scoring_and_threshold(self) -> None:
         with self.assertRaises(IncompleteAssessmentError):

@@ -2,8 +2,9 @@
 
 A private, offline-first mental health check-in app for adults (18+) on Linux.
 The default session is ephemeral: **nothing is written to disk**. It keeps the
-original **Depression (PHQ-2)** and **Anxiety (GAD-2)** screens and adds an
-adaptive two-stage check, an optional local encrypted vault, a structured
+original **Depression (PHQ-2)** and **Anxiety (GAD-2)** screens and adds a
+declarative screening library of **45 validated instruments across 11 categories**,
+an adaptive two-stage check, an optional local encrypted vault, a structured
 DSM-5-TR reference workbench, a crisis/safety flow, and an offline clinician
 prep summary export.
 
@@ -40,12 +41,14 @@ healthcare professional.
 - **Two original screens, unchanged.** Depression (PHQ-2) and Anxiety (GAD-2)
   keep their exact published wording, scoring, 0–6 total, and threshold of 3.
   The legacy Home buttons, urgent-help panel, result card, and `run.sh` entry
-  points still work.
+  points still work. Both remain reachable from Home and the Screeners hub.
 - **Stage 1 cross-cutting check.** Thirteen original plain-language domains
   (depression, anger, mania, anxiety, somatic, suicidal ideation, psychosis,
   sleep, memory, repetitive thoughts, dissociation, personality, substance)
-  route to validated screeners. A 12-item WHODAS-style daily functioning check
-  reports a 0–100 score against a 25-point impairment threshold.
+  route to configured validated screeners. A 12-item WHODAS-style daily
+  functioning check reports a 0–100 score against a 25-point impairment
+  threshold. A separate 12-item WHODAS 2.0 self-administered screen is also in
+  the screening library.
 - **Age-adjusted criteria and gates.** The DSM-5-TR reference workbench
   evaluates original structured checklists with met/partial/unchecked/not met/
   excluded statuses, duration rules, rule-out gates, age-adjusted ADHD item
@@ -67,9 +70,15 @@ healthcare professional.
 - **Crisis protocol.** An acute safety answer triggers a persistent banner with
   U.S. 988/911 wording and a local-service note. It is acknowledged explicitly
   and can open the offline safety plan; nothing dials or sends automatically.
+- **Screeners hub.** Category pills, instant search over acronyms, names, and
+  symptom keywords, item/time/Brief-or-Full badges, branching gates, a stepped
+  0–100% DES-II control, brief-to-full escalation with editable prefilled
+  answers, subscale/domain results, and crisis triggers for every acute safety
+  item.
 - **Modular Tk interface.** Sidebar navigation, themes (light, dark, high
-  contrast), font scaling, Focus Mode with 1–4/Enter/Backspace/Esc keys, a
-  Ctrl+K command palette, and Ctrl+Shift+W panic wipe.
+  contrast), font scaling, Focus Mode with number-key selection and
+  Enter/Backspace/Esc keys, a Ctrl+K command palette, and Ctrl+Shift+W panic
+  wipe.
 - **No dependencies beyond Python and Tk.** No pip packages, accounts,
   telemetry, model calls, or network connection are needed.
 
@@ -91,8 +100,10 @@ days” for GAD-2) is kept verbatim from each cited source.
 2. Add the two answers for the screen. The possible totals are 0 through 6.
 3. A total of **0–2** is below the follow-up threshold. A total of **3–6** is at
    or above the follow-up threshold.
-4. The app calls 3 the “follow-up threshold.” It does not use severity labels,
-   percentages, rankings, or a diagnosis.
+4. For the two legacy screens, the app calls 3 the “follow-up threshold.” Their
+   result text does not use severity labels, percentages, rankings, or a
+   diagnosis. Expanded screens may show published score bands, subscale scores,
+   or percentage-based scores as non-diagnostic screening ranges only.
 5. A missing or invalid answer raises an error in the core and blocks submission
    in the desktop UI. It is never treated as zero.
 6. Changing an answer discards any cached result for that screen. Submitting
@@ -112,16 +123,38 @@ The result text has two forms, depending on the screen and threshold:
 These sentences are shown first and are the exact text used by the optional copy
 action.
 
+
+## Supported screening instruments
+
+Mental Health Check includes 45 declarative screening instruments across 11 categories. Every screen is a screening aid, not a diagnosis. Brief screens offer an escalation path to a longer screen when above threshold; overlapping answers are pre-filled and remain editable. The DSM-5 Level 1 entry is a public screening measure adaptation and does not imply endorsement by the American Psychiatric Association.
+
+| Category | Instruments (items, time, type, follow-up threshold) |
+| --- | --- |
+| Quick Triage | PHQ-2 (2 items, ~1 min, Brief, threshold 3); GAD-2 (2 items, ~1 min, Brief, threshold 3); PHQ-4 (4 items, ~1 min, Brief, threshold 3); AUDIT-C (3 items, ~1 min, Brief, threshold 3) |
+| Depression | PHQ-8 (8 items, ~3 min, Full, threshold 10); PHQ-9 (10 items, ~4 min, Full, threshold 10); CES-D (20 items, ~5 min, Full, threshold 16); GDS-15 (15 items, ~2 min, Brief, threshold 5); QIDS-SR16 (16 items, ~8 min, Full, threshold 6); EPDS (10 items, ~3 min, Brief, threshold 10) |
+| Anxiety & Panic | GAD-7 (8 items, ~2 min, Full, threshold 10); PHQ-PD (12 items, ~2.5 min, Full, threshold 4); Mini-SPIN (3 items, ~1 min, Brief, threshold 6) |
+| Trauma & PTSD | PC-PTSD-5 (6 items, ~1.5 min, Brief, threshold 3); PCL-5 (20 items, ~5 min, Full, threshold 31); IES-R (22 items, ~5 min, Full, threshold 33) |
+| Bipolar | MDQ (15 items, ~4 min, Brief, threshold 1); ASRM (5 items, ~1.5 min, Brief, threshold 6) |
+| Substance Use | AUDIT (10 items, ~2 min, Full, threshold 8); CAGE (4 items, ~1 min, Brief, threshold 2); CAGE-AID (4 items, ~1 min, Brief, threshold 2); TAPS-1 (4 items, ~1 min, Brief, threshold 1); FTND (6 items, ~1.5 min, Brief, threshold 4); DAST-10 (10 items, ~1.5 min, Brief, threshold 3); CUDIT-R (8 items, ~1.5 min, Brief, threshold 8); BBGS (3 items, ~1 min, Brief, threshold 1) |
+| OCD & Personality | OCI-R (18 items, ~4 min, Full, threshold 21); MSI-BPD (10 items, ~2.5 min, Brief, threshold 7) |
+| Neurodevelopmental | PQ-B (22 items, ~3 min, Brief, threshold 9); AQ-10 (10 items, ~2 min, Brief, threshold 6); ASRS-v1.1 Part A (6 items, ~1.5 min, Brief, threshold 4) |
+| Eating & Somatic | PHQ-15 (15 items, ~3 min, Full, threshold 10); SSS-8 (8 items, ~1.5 min, Brief, threshold 12); SCOFF (5 items, ~1 min, Brief, threshold 2); EAT-26 (26 items, ~5 min, Full, threshold 20) |
+| Stress & Functioning | DES-II (28 items, ~5 min, Full, threshold 30); DASS-21 (21 items, ~4 min, Brief, threshold 10); K6 (6 items, ~1.5 min, Brief, threshold 13); K10 (10 items, ~2.5 min, Brief, threshold 20); WHO-5 (5 items, ~1 min, Brief, threshold 50); PSS-10 (10 items, ~3 min, Brief, threshold 27); DSM-5 Level 1 (not a diagnosis; 23 items, ~4 min, Full, threshold 2); WHODAS 2.0 (12 items, ~3 min, Full, threshold 25) |
+| Safety | ASQ (5 items, ~1.5 min, Brief, threshold 1); C-SSRS Screener (6 items, ~2 min, Brief, threshold 1) |
+
+Full source, license, recall-period, and scoring details for every instrument are in `docs/SOURCES.md`. Scoring mechanics are declarative: sum, reverse items, subscale multipliers, weighted options, branching gates, compound rules, domain-max scoring, mean percentage, demographic cutoffs, crisis triggers, and escalation links.
+
 ## Adaptive screening and context
 
 - **Stage 1 cross-cutting check:** 13 domains × 2 original items scored 0–4.
   Every item is required. Non-risk domains are flagged when any item is 2 or
   higher; the suicidal-ideation domain is flagged when any item is above 0 and
-  triggers the crisis banner. Elevated domains recommend only validated
-  screeners (PHQ-2 or GAD-2) in this build.
+  triggers the crisis banner. Elevated domains recommend their configured
+  validated screeners and expose direct links to start them.
 - **WHODAS-style functioning check:** 6 domains × 2 items, 0–4 scale. Scores
   each domain and the overall 0–100 result; 25 or higher is the impairment
-  threshold shown in the UI.
+  threshold shown in the UI. The Screeners hub also includes the separate
+  WHODAS 2.0 12-item self-administered scale with its own domain breakdown.
 - **Stressor tags:** occupational, housing, economic, relational, trauma
   history, bereavement, legal, and health. Use them to compare score shifts
   over time and to discuss context, not to infer cause.
@@ -160,9 +193,9 @@ unchecked and the entry is marked provisional.
   session. Closing the window does not write anything.
 - **Opt-in encrypted vault:** In Privacy & Settings, create a local vault with
   a passphrase of at least 8 characters. The vault is a single local JSON file
-  encrypted with a standard-library PBKDF2-HMAC-SHA256 key derivation (120,000
-  iterations), an HMAC-SHA256 keystream, and an HMAC-SHA256 authentication tag,
-  saved with owner-only permissions. There is no password recovery. The vault
+  encrypted with a standard-library PBKDF2-HMAC-SHA256 key derivation (600,000
+  iterations), an HMAC-SHA256 keystream with a random salt and nonce, and an
+  HMAC-SHA256 authentication tag, saved with owner-only permissions. There is no password recovery. The vault
   writes only on explicit create/unlock/save actions or when you add a record
   while the vault is unlocked. Locking drops the passphrase and decrypted data
   from memory; Wipe deletes the vault file and returns to ephemeral mode.
@@ -273,7 +306,8 @@ Launch it in any of these ways:
 - Run `~/.local/bin/mental-health-check --check` to test the installed copy.
 
 Re-running `./install.sh` replaces the installed copy with the current source
-files. Nothing is downloaded.
+files. Nothing is downloaded. The installer refuses to copy any `*.pdf` file,
+`.cloud-attachments` folder, or `__pycache__` content into the installed app.
 
 ### Run without installing
 
@@ -285,7 +319,12 @@ cd mental-health-check
 
 `./run.sh` resolves its own directory and writes no bytecode or data files.
 `python3 -m mental_health_check` is an equivalent direct entry point when Tk
-and a display are available.
+and a display are available. Both entry points accept `--check` and `--help`.
+`python3 -m mental_health_check --check` prints the same Python, Tkinter, and
+display readiness report. It exits 0 only when a usable display is available,
+and it never starts the app. On Wayland-only sessions without X11 or XWayland,
+the check reports that `DISPLAY` is not set and explains that Tk needs X11 or
+XWayland.
 
 ### Uninstall
 
@@ -300,26 +339,32 @@ rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/mental-health-check.svg"
 ```
 
 If the desktop database tool is available, refresh it with
-`update-desktop-database "$HOME/.local/share/applications"`. Uninstall does not
-remove a vault you created in `~/.local/share/mental-health-check` outside the
-app directory (see `MHC_VAULT_PATH`), exported reports, or clipboard text.
+`update-desktop-database "$HOME/.local/share/applications"`. The default vault
+file is stored at `~/.local/share/mental-health-check/vault.json`, inside the
+app directory. The first command above deletes that whole directory, so back up
+the vault file first if you want to keep it. Uninstall does not remove exported
+reports, a vault stored at a custom `MHC_VAULT_PATH`, or clipboard text.
 
 ## Using the app
 
-1. **Overview / Home:** start the depression or anxiety screen, or open the
-   Screeners list for the Stage 1 cross-cutting check, functioning check,
-   stressors, and cultural prompts. The urgent-help panel stays visible on the
-   right and is also always in the sidebar.
-2. **Questions:** answer with the four published choices, or switch on **Focus
-   Mode** for one question at a time (`1`–`4` select, `Enter` advances,
-   `Backspace` goes back, `Esc` pauses to Screeners). Show result stays
-   disabled until every required answer is present.
-3. **Result:** read the score and threshold sentence first. Use **Choose
-   another screen**, **Retake**, or **Copy result**. Calculation and source
-   panels stay inline and text-first.
+1. **Overview / Home:** start the legacy depression or anxiety screen, or open
+   the Screeners hub for all 45 instruments, the Stage 1 cross-cutting check,
+   functioning check, stressors, and cultural prompts. The urgent-help panel
+   stays visible on the right and is also always in the sidebar.
+2. **Questions:** answer with the published choices for that instrument, or
+   switch on **Focus Mode** for one question at a time (number keys select,
+   `Enter` advances, `Backspace` goes back, `Esc` pauses to Screeners). Branching
+   gates hide skipped items; the DES-II uses a 0–100% stepped scale. Show result
+   stays disabled until every required active answer is present.
+3. **Result:** read the score and threshold sentence first. Expanded screens
+   also show published severity bands, subscales, domains, and flags. If a
+   brief screen crosses its cutoff, an escalation card offers the full screen
+   with overlapping answers prefilled and editable. Use **Choose another
+   screen**, **Retake**, or **Copy result**. Calculation and source panels stay
+   inline and text-first.
 4. **Stage 1 / functioning:** complete all items; skipped items are never
-   counted as zero. Elevated domains recommend PHQ-2/GAD-2 only. Any acute
-   safety endorsement opens the crisis banner.
+   counted as zero. Elevated domains recommend configured validated screeners.
+   Any acute safety endorsement opens the crisis banner.
 5. **Workbench:** filter/search 76 entries by name, ICD code, chapter, age
    group, or flags. Check criteria, set age/duration/gates/subtypes/specifiers/
    modifiers, apply verified screener hints, review differential questions and
@@ -341,13 +386,14 @@ app directory (see `MHC_VAULT_PATH`), exported reports, or clipboard text.
 ### Keyboard use
 
 - `Tab` and `Shift+Tab` move through controls; `Space` activates buttons or
-  selects a radio choice; arrow keys move within a question; `Enter` activates
-  a focused button. Focus styling is visible.
+  selects a radio choice; arrow keys move within a question; number keys select
+  visible choices; `Enter` activates a focused button. Focus styling is
+  visible.
 - `Ctrl+K` opens the command palette. Type to filter screeners, workbench
   entries, ICD codes, and actions; `Up`/`Down` move, `Enter` runs, `Esc`
   closes.
-- In Focus Mode, `1`–`4` select an answer, `Enter` moves on, `Backspace` goes
-  back, `Esc` pauses.
+- In Focus Mode, number keys select an answer, `Enter` moves on, `Backspace`
+  goes back, `Esc` pauses.
 - `Ctrl+Shift+W` performs Panic Wipe from anywhere.
 
 ## Urgent help
@@ -375,22 +421,27 @@ cd mental-health-check
 python3 -m unittest discover -s tests -v
 ```
 
-The UI tests drive real Tk widgets and make the full suite take several
-minutes. Desktop tests skip with a clear reason when Tk cannot connect to a
-display.
+The UI tests drive real Tk widgets. On this host the full suite takes about
+20 seconds when `XMODIFIERS` is unset (`env -u XMODIFIERS`), which avoids an
+ibus/XIM display stall on some desktops. Desktop tests skip with a clear reason
+when Tk cannot connect to a display.
 
 | Test file | Coverage |
 | --- | --- |
-| `test_screening.py` | All 16 answer combinations per instrument; 2→3 boundary; zero; missing/invalid answers; calculation lines; session state |
-| `test_instrument_sources.py` | Exact published wording, options, IDs, order, versions, attribution, reuse terms; immutable definitions |
+| `test_screening.py` | All 16 answer combinations for PHQ-2/GAD-2; 2→3 boundary; zero; missing/invalid answers; calculation lines; session state |
+| `test_scales_expanded.py` | Scoring mechanics, cutoff boundaries, reverse items, weighted options, subscales, branching, compound rules, QIDS domain-max, DES-II, demographics, crisis triggers, escalations |
+| `test_instrument_sources.py` | Exact wording, options, IDs, order, versions, recall periods, attribution, license/reuse terms, `docs/SOURCES.md` parity; immutable definitions |
+| `test_adaptive.py` | Stage 1 cross-cutting scoring, WHODAS-style functioning, routing, context validation |
+| `test_e2e_audit.py` | Cross-module screening, escalation, crisis, DSM reference workbench (not a diagnosis), export, vault recovery, and privacy end-to-end checks |
 | `test_ui_states.py` | Real Tk states: unselected start, blocked incomplete submit, both result states, Retake, Reset/Back, screen independence, inline panels, copy preview, urgent help, keyboard access, close cleanup |
 | `test_ui_flows.py` | Full two-screen flows both orders, boundary, urgent-help persistence, panels, copy confirmation, Reset/close cleanup |
-| `test_launcher.py` | Shell syntax, executable launcher, clean-environment `--check`, no-display failure, launch stays alive |
+| `test_launcher.py` | Shell syntax, executable launcher and installer, clean-environment `--check`, module entry point `--check`/`--help`, no-display and Wayland-only errors, installer copying modular files without PDFs/caches, launch stays alive |
 | `test_privacy_safety.py` | Import/call allowlists, runtime write/network/log traps, fresh-HOME file check, clipboard rules, cleanup, urgent help, no PDF or manual content |
 | `test_dsm.py` | Schema integrity (22 chapters, 76 entries), age-adjusted ADHD thresholds, duration/rule-out gates, modifiers/specifiers, ICD resolution, screener hints, differential matrix, local PDF index |
 | `test_storage_privacy.py` | Ephemeral zero-write, vault encryption/tamper/wipe, compliance with scoring/routing/risk, stressor/cultural validation, trends, default ephemeral UI flow |
 | `test_export.py` | Report data, Markdown/JSON/PDF rendering, footer/non-diagnostic scope, explicit file writes only, unsupported formats |
 | `test_ui_upgrade.py` | Focus mode keyboard flow, pause/resume, panic wipe, sidebar navigation, command palette, vault wiring, crisis banner, safety plan, workbench hints/specifiers, export files |
+| `test_ui_expanded.py` | Screeners hub categories/search, escalation prefill, branching UI skip, DES-II stepped scale, crisis banner triggers, subscale/domain results, export inclusion |
 
 Focused examples:
 
@@ -414,17 +465,18 @@ mental-health-check/
 ├── mental_health_check/
 │   ├── __init__.py           Package marker
 │   ├── __main__.py           `python3 -m mental_health_check` entry point
-│   ├── instruments.py        Published wording, options, sources (no UI)
-│   ├── screening.py          Deterministic scoring, Session and Stage 1 re-exports
+│   ├── instruments.py        Legacy facade over the declarative screening catalog
+│   ├── screening.py          Legacy facade, Session, and scoring re-exports
+│   ├── scales/               Declarative schema, engine, build rules, catalog, and 45 definitions
 │   ├── data/                 Original reference JSON (schemas, cross-cutting)
-│   ├── dsm/                  Schema loader, evaluator, codes, differential, PDF index
+│   ├── dsm/                  Schema loader, evaluator, codes, differential, PDF index (not a diagnosis; background context only)
 │   ├── adaptive/             Stage 1 scoring, functioning check, context validation
 │   ├── storage/              Ephemeral store, encrypted vault, trend helpers
 │   ├── reports/              In-memory report data and Markdown/JSON/PDF export
 │   └── ui/                   Modular Tk app (app.py, layout, theme, widgets, views)
 ├── packaging/
 │   └── mental-health-check.svg   Desktop icon
-├── tests/                    Core, source, UI, launcher, privacy, DSM, storage, export tests
+├── tests/                    Core, scale, UI, launcher, privacy, DSM, storage, export, E2E tests
 └── docs/
     ├── SOURCES.md            Sources, wording notes, reuse terms
     └── PRIVACY_REVIEW.md     Privacy and safety review and limits
@@ -461,9 +513,11 @@ and not manual content).
 
 ## Sources, attribution, and reuse
 
-The PHQ-2 and GAD-2 definitions record exact wording, source, version,
-attribution, and reuse terms. Full citations and checked sources are in
+Every one of the 45 instrument definitions records exact wording, source,
+version, recall period, attribution, license/reuse terms, and scoring cutoffs.
+Full citations and checked sources are in
 [docs/SOURCES.md](docs/SOURCES.md) and appear in the app under **View source**.
+The two original screens are also documented below.
 
 - **PHQ-2:** NIH National Library of Medicine, Common Data Elements,
   [Patient Health Questionnaire-2 (PHQ-2)](https://cde.nlm.nih.gov/formView?tinyId=XJzVz1TZDe),
@@ -500,7 +554,7 @@ clinical and legal review.
 Verified on this Ubuntu GNOME Linux host (Python 3.14.4, Tk 8.6, `DISPLAY=:0`):
 
 - Python compilation of all package and test files passes.
-- `sh -n run.sh` and `sh -n install.sh` pass; `./run.sh --check` reports
+- `bash -n run.sh` and `bash -n install.sh` pass; `./run.sh --check` reports
   Python, Tkinter, and display ready.
 - The full `unittest` suite passes, including the original legacy tests and the
   new DSM, storage/privacy, export, and UI upgrade tests. The legacy UI
@@ -541,9 +595,9 @@ screening core UI-independent, keep new behavior covered by tests, and do not ad
 runtime dependencies without a clear need. Before proposing a change, run:
 
 ```sh
-python3 -m py_compile mental_health_check/*.py mental_health_check/*/*.py mental_health_check/*/*/*.py tests/*.py
-sh -n run.sh
-sh -n install.sh
+python3 -m compileall -q mental_health_check tests
+bash -n run.sh
+bash -n install.sh
 ./run.sh --check
-python3 -m unittest discover -s tests -v
+env -u XMODIFIERS PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 ```

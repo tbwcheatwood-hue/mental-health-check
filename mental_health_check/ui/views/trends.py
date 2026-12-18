@@ -12,7 +12,12 @@ from ..widgets.charts import draw_bar_chart
 
 def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, bg: str | None = None, **kwargs: Any) -> tk.Label:
     palette = app.palette
-    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg or palette.bg, anchor="w", justify="left", **kwargs)
+    if bg is None:
+        try:
+            bg = str(parent.cget("bg"))
+        except tk.TclError:
+            bg = palette.bg
+    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg, anchor="w", justify="left", **kwargs)
 
 
 def _btn(app: Any, parent: tk.Misc, text: str, command: Any, key: str, kind: str = "secondary") -> tk.Button:

@@ -1,10 +1,22 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .venv/
+build/
+dist/
+*.egg-info/
 
 # Never commit a user-supplied manual, local PDF indexes, exported reports or vault files.
 *.pdf
 dsm_pdf_index.json
+dsm_pdf_index.json.tmp
 vault.json
 vault.json.tmp
+.vault.json.*.tmp
+vault.json.*.tmp
+.*.tmp
+.worktrees/

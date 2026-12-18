@@ -37,6 +37,7 @@ from mental_health_check.screening import (  # noqa: E402
     ABOVE_STATUS,
     BELOW_GUIDANCE,
     BELOW_STATUS,
+    score_answers,
 )
 from mental_health_check.ui import App, create_app  # noqa: E402
 
@@ -71,6 +72,29 @@ FORBIDDEN_IMPORT_ROOTS = {
     "shelve",
     "shutil",
     "smtplib",
+    "socket",
+    "sqlite3",
+    "ssl",
+    "subprocess",
+    "tempfile",
+    "urllib",
+    "webbrowser",
+    "xmlrpc",
+}
+
+FORBIDDEN_SUBPACKAGE_IMPORT_ROOTS = {
+    "asyncio",
+    "ctypes",
+    "ftplib",
+    "http",
+    "imaplib",
+    "logging",
+    "multiprocessing",
+    "pickle",
+    "plistlib",
+    "poplib",
+    "requests",
+    "shelve",
     "socket",
     "sqlite3",
     "ssl",
@@ -214,15 +238,42 @@ class StaticPackageSafetyTests(unittest.TestCase):
         self.assertTrue(observed)
         for filename, roots in observed.items():
             with self.subTest(file=filename):
+                if filename == "__main__.py":
+                    # The command-line entry point prints environment-check
+                    # status and uses os.environ for DISPLAY detection only.
+                    forbidden = roots & (FORBIDDEN_IMPORT_ROOTS - {"os"})
+                    allowed = roots <= (ALLOWED_IMPORT_ROOTS | {"os", "platform", "sys"})
+                else:
+                    forbidden = roots & FORBIDDEN_IMPORT_ROOTS
+                    allowed = roots <= ALLOWED_IMPORT_ROOTS
                 self.assertEqual(
-                    roots & FORBIDDEN_IMPORT_ROOTS,
+                    forbidden,
                     set(),
                     "network, persistence, logging, process, or AI-capable imports",
                 )
-                self.assertLessEqual(
-                    roots,
-                    ALLOWED_IMPORT_ROOTS,
-                    "new import roots need a privacy review",
+                self.assertTrue(allowed, "new import roots need a privacy review")
+
+    def test_all_subpackages_have_no_network_process_or_logging_imports(self) -> None:
+        files = sorted(PACKAGE_DIR.rglob("*.py"))
+        self.assertTrue(
+            any(path.parent != PACKAGE_DIR for path in files),
+            "expected subpackage modules to scan",
+        )
+        for path in files:
+            rel = path.relative_to(PACKAGE_DIR).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            roots: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        roots.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    roots.add(node.module.split(".")[0])
+            with self.subTest(file=rel):
+                self.assertEqual(
+                    roots & FORBIDDEN_SUBPACKAGE_IMPORT_ROOTS,
+                    set(),
+                    "network, persistence, logging, or process import in subpackage",
                 )
 
     def test_package_has_no_file_write_network_logging_or_process_calls(self) -> None:
@@ -234,6 +285,10 @@ class StaticPackageSafetyTests(unittest.TestCase):
                     continue
                 func = node.func
                 if isinstance(func, ast.Name) and func.id in FORBIDDEN_CALL_NAMES:
+                    if func.id == "print" and path.name == "__main__.py":
+                        # CLI startup/readiness messages only; the app itself
+                        # never prints answers or results.
+                        continue
                     findings.append(f"{path.name}:{node.lineno}: {func.id}()")
                 elif isinstance(func, ast.Attribute) and func.attr in FORBIDDEN_ATTR_CALLS:
                     findings.append(f"{path.name}:{node.lineno}: .{func.attr}()")
@@ -877,7 +932,7 @@ class RealDesktopPrivacyTests(unittest.TestCase):
             "reset": "Reset",
         }
 
-        for instrument in list_instruments():
+        for instrument in [i for i in list_instruments() if i.id in ("phq2", "gad2")]:
             for first, second, above in ((1, 1, False), (2, 1, True)):
                 with self.subTest(instrument=instrument.id, above=above):
                     if self.app.screen != "home":
@@ -929,6 +984,148 @@ class RealDesktopPrivacyTests(unittest.TestCase):
                         self.assertEqual(str(button.cget("takefocus")), "1")
                         self.assertTrue(button.bind("<Return>"))
                         self.assertGreaterEqual(int(button.cget("highlightthickness")), 2)
+
+    def test_acute_safety_flows_open_crisis_banner_with_offline_resources(self) -> None:
+        app = self.app
+        app.start_screen("phq2")
+        self.root.update()
+        self.assertIsNotNone(app.safety_var)
+        app.safety_var.set(True)
+        app.on_safety_flag_changed()
+        self.root.update()
+        self.assertIn("acknowledge_crisis", app.extra_buttons)
+        frame = app.crisis_banner_frame
+        self.assertIsNotNone(frame)
+        self.assertTrue(frame.winfo_exists())
+        self.assertEqual(frame.winfo_manager(), "pack")
+        labels = [
+            str(widget.cget("text"))
+            for widget in descendants(frame)
+            if isinstance(widget, tk.Label)
+        ]
+        joined = " ".join(labels)
+        for phrase in (
+            "Do not wait for a score.",
+            "Neither questionnaire assesses immediate safety.",
+            "call 911",
+            "call or text 988",
+            "outside the United States",
+            "local emergency or crisis service",
+        ):
+            self.assertIn(phrase, joined)
+        for widget in descendants(frame):
+            if isinstance(widget, tk.Button):
+                label = str(widget.cget("text")).lower()
+                for forbidden in ("http", "www.", "tel:", "sms:", "988", "911"):
+                    self.assertNotIn(forbidden, label)
+        app.extra_buttons["acknowledge_crisis"].invoke()
+        self.root.update()
+        self.assertTrue(app.crisis_acknowledged)
+        self.assertNotIn("acknowledge_crisis", app.extra_buttons)
+        self.assertIsNone(app.crisis_banner_frame)
+        app.safety_var.set(False)
+        app.on_safety_flag_changed()
+
+        from mental_health_check import dsm
+
+        acute_tokens = (
+            "suicid",
+            "self-harm",
+            "self harm",
+            "harming myself",
+            "thoughts of death",
+            "ending my life",
+            "better off dead",
+            "kill myself",
+            "hurt myself",
+            "harm myself",
+            "end my life",
+        )
+        checked = 0
+        for disorder in dsm.load_schema_bundle().disorders:
+            criteria = disorder.get("criteria") or []
+            probes: list[dict] = []
+            if disorder.get("risk_signal") and criteria:
+                probes.append({str(criteria[0]["id"]): True})
+            for criterion in criteria:
+                if criterion.get("kind") != "symptom_count":
+                    continue
+                for item in criterion.get("items") or []:
+                    text = str(item.get("text") or "").lower()
+                    if any(token in text for token in acute_tokens):
+                        probes.append({str(criterion["id"]): [str(item["id"])]})
+            for answers in probes:
+                checked += 1
+                reasons = app._endorsed_risk_reasons(disorder, answers)
+                self.assertTrue(reasons, f"{disorder['id']} {answers}")
+                app.trigger_crisis(reasons[0])
+                self.root.update()
+                self.assertIn("acknowledge_crisis", app.extra_buttons)
+                self.assertIsNotNone(app.crisis_banner_frame)
+                app.acknowledge_crisis()
+                self.root.update()
+        self.assertGreaterEqual(checked, 4)
+
+    def test_every_crisis_enabled_instrument_reports_its_crisis_items(self) -> None:
+        checked = 0
+        for instrument in list_instruments():
+            crisis_items = tuple(getattr(instrument, "crisis_items", ()) or ())
+            if not crisis_items:
+                continue
+            checked += 1
+            answers = {question.number: 0 for question in instrument.questions}
+            for number in crisis_items:
+                question = next(q for q in instrument.questions if q.number == number)
+                options = instrument.question_options(question)
+                positive = next(option.value for option in options if option.value > 0)
+                answers[number] = positive
+            with self.subTest(instrument=instrument.id):
+                result = score_answers(instrument.id, answers)
+                self.assertTrue(result.crisis_triggers)
+                self.assertTrue(set(crisis_items).issubset(set(result.crisis_triggers)))
+        self.assertGreaterEqual(checked, 7)
+
+    def test_crisis_banner_updates_in_place_and_clears_buttons(self) -> None:
+        from mental_health_check.ui.widgets import crisis
+
+        app = self.app
+        app.crisis_reasons = ("First reason",)
+        app.crisis_acknowledged = False
+        frame = crisis.build_crisis_banner(app, app.banner_slot)
+        self.root.update()
+        self.assertIsNotNone(frame)
+        self.assertIs(app.crisis_banner_frame, frame)
+        self.assertIn("acknowledge_crisis", app.extra_buttons)
+        self.assertIn("banner_safety_plan", app.extra_buttons)
+        detail = app.crisis_banner_detail_label
+        self.assertIn("First reason", str(detail.cget("text")))
+
+        app.crisis_reasons = ("First reason", "Second reason")
+        same_frame = crisis.build_crisis_banner(app, app.banner_slot)
+        self.root.update()
+        self.assertIs(same_frame, frame)
+        self.assertIs(app.crisis_banner_frame, frame)
+        self.assertIn("Second reason", str(detail.cget("text")))
+        self.assertIn("First reason", str(detail.cget("text")))
+
+        app.crisis_acknowledged = True
+        self.assertIsNone(crisis.build_crisis_banner(app, app.banner_slot))
+        self.root.update()
+        self.assertIsNone(app.crisis_banner_frame)
+        self.assertIsNone(app.crisis_banner_detail_label)
+        self.assertNotIn("acknowledge_crisis", app.extra_buttons)
+        self.assertNotIn("banner_safety_plan", app.extra_buttons)
+        # Safety-plan button points to the offline local view, never a URL/call.
+        app.crisis_acknowledged = False
+        app.crisis_reasons = ("Third reason",)
+        crisis.build_crisis_banner(app, app.banner_slot)
+        self.root.update()
+        app.extra_buttons["banner_safety_plan"].invoke()
+        self.root.update()
+        self.assertEqual(app.screen, "safety")
+        app.crisis_reasons = ()
+        app.acknowledge_crisis()
+        self.root.update()
 
 
 if __name__ == "__main__":

@@ -233,7 +233,9 @@ def filter_palette(items: list[dict[str, Any]], query: str) -> list[dict[str, An
         if not all(term in haystack for term in terms):
             continue
         label = str(item["label"]).lower()
-        if label.startswith(terms[0]):
+        if str(item.get("value", "")).lower() == needle:
+            score = -1
+        elif label.startswith(terms[0]):
             score = 0
         elif terms[0] in label:
             score = 1
@@ -276,11 +278,16 @@ def open_command_palette(app: Any) -> None:
         except tk.TclError:
             pass
     palette = app.palette
+    try:
+        app._palette_prev_focus = app.root.focus_get()
+    except (tk.TclError, AttributeError):
+        app._palette_prev_focus = None
     window = tk.Toplevel(app.root)
     window.title("Command palette")
     window.configure(bg=palette.bg)
     window.transient(app.root)
     window.geometry("640x420")
+    window.minsize(420, 280)
     try:
         x = app.root.winfo_rootx() + 120
         y = app.root.winfo_rooty() + 100
@@ -343,10 +350,20 @@ def open_command_palette(app: Any) -> None:
             listbox.activate(0)
 
     def close(*_args: Any) -> None:
-        app.palette_window = None
+        window_to_close = window
+        previous = getattr(app, "_palette_prev_focus", None)
+        if hasattr(app, "_close_palette_window"):
+            app._close_palette_window()
+        else:
+            app.palette_window = None
+            try:
+                window_to_close.destroy()
+            except tk.TclError:
+                pass
         try:
-            window.destroy()
-        except tk.TclError:
+            if previous is not None and previous.winfo_exists():
+                previous.focus_set()
+        except (tk.TclError, AttributeError):
             pass
 
     def activate(*_args: Any) -> None:
@@ -376,12 +393,45 @@ def open_command_palette(app: Any) -> None:
         listbox.see(index)
 
     query_var.trace_add("write", refresh)
+    listbox.configure(takefocus=True)
     listbox.bind("<Double-Button-1>", activate)
+    listbox.bind("<Return>", on_return)
+    listbox.bind("<KP_Enter>", on_return)
     entry.bind("<Return>", on_return)
     entry.bind("<KP_Enter>", on_return)
     entry.bind("<Down>", lambda _e: move(1) or "break")
     entry.bind("<Up>", lambda _e: move(-1) or "break")
-    window.bind("<Escape>", close)
+    listbox.bind("<Down>", lambda _e: move(1) or "break")
+    listbox.bind("<Up>", lambda _e: move(-1) or "break")
+
+    def cycle_focus(next_widget: tk.Misc) -> str:
+        try:
+            if next_widget.winfo_exists():
+                next_widget.focus_set()
+        except tk.TclError:
+            pass
+        return "break"
+
+    entry.bind("<Tab>", lambda _e: cycle_focus(listbox))
+    entry.bind("<Shift-Tab>", lambda _e: cycle_focus(listbox))
+    listbox.bind("<Tab>", lambda _e: cycle_focus(entry))
+    listbox.bind("<Shift-Tab>", lambda _e: cycle_focus(entry))
+    entry.bind("<Escape>", lambda _e: close() or "break")
+    listbox.bind("<Escape>", lambda _e: close() or "break")
+    window.bind("<Escape>", lambda _e: close() or "break")
+    window.bind("<Control-k>", lambda _e: close() or "break")
+    window.bind("<Control-K>", lambda _e: close() or "break")
+    window.protocol("WM_DELETE_WINDOW", lambda: close())
+
+    def on_destroy(event: tk.Event) -> None:
+        if event.widget is window and getattr(app, "palette_window", None) is window:
+            app.palette_window = None
+            app.palette_entry = None
+            app.palette_listbox = None
+            app.palette_query_var = None
+            app.palette_visible_items = []
+
+    window.bind("<Destroy>", on_destroy)
     refresh()
     try:
         entry.focus_set()

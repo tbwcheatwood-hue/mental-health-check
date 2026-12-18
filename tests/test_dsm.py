@@ -238,7 +238,10 @@ class EvaluatorTests(unittest.TestCase):
         answers["B"] = False
         no_impairment = dsm.evaluate_disorder("mdd", answers)
         self.assertEqual(no_impairment.criterion("B").status, "not_met")
-        self.assertEqual(no_impairment.status, "partial")
+        self.assertEqual(no_impairment.status, "not_met")
+        self.assertFalse(no_impairment.provisional)
+        self.assertEqual(no_impairment.unmet, ("B",))
+        self.assertEqual(no_impairment.pending, ())
 
     def test_duration_rule_partial_then_met(self) -> None:
         base = {
@@ -287,6 +290,31 @@ class EvaluatorTests(unittest.TestCase):
         answers["C"] = ["home", "school"]
         two_settings = dsm.evaluate_disorder("adhd", answers, age=20)
         self.assertEqual(two_settings.criterion("C").status, "met")
+        answers["C"] = ["home"]
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", answers, age=20).criterion("C").status,
+            "partial",
+        )
+        answers["C"] = {"home": True, "school": True, "work": False}
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", answers, age=20).criterion("C").status,
+            "met",
+        )
+        answers["C"] = "home, school"
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", answers, age=20).criterion("C").status,
+            "met",
+        )
+        answers["C"] = True
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", answers, age=20).criterion("C").status,
+            "met",
+        )
+        answers["C"] = None
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", answers, age=20).criterion("C").status,
+            "unchecked",
+        )
 
     def test_modifiers_and_recording_label(self) -> None:
         answers = _adhd_answers(6, age=20)
@@ -319,6 +347,413 @@ class EvaluatorTests(unittest.TestCase):
         self.assertEqual(none, {})
         result = dsm.evaluate_disorder("mdd", {})
         self.assertEqual(result.criterion("A").status, "unchecked")
+
+
+class ClinicalRuleEdgeCaseTests(unittest.TestCase):
+    def test_adhd_requires_six_from_one_symptom_group(self) -> None:
+        split = _adhd_answers(0, age=20)
+        split["A"] = ["a1", "a2", "a3", "b1", "b2", "b3"]
+        child = dsm.evaluate_disorder("adhd", split, age=16)
+        self.assertEqual(child.criterion("A").status, "partial")
+        self.assertNotEqual(child.status, "meets_threshold")
+        adult = dsm.evaluate_disorder("adhd", split, age=17)
+        self.assertEqual(adult.criterion("A").status, "partial")
+        self.assertNotEqual(adult.status, "meets_threshold")
+
+        five_in_one = _adhd_answers(0, age=20)
+        five_in_one["A"] = ["a1", "a2", "a3", "a4", "a5"]
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", five_in_one, age=16).criterion("A").status,
+            "partial",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", five_in_one, age=17).criterion("A").status,
+            "met",
+        )
+
+        mixed_five_adult = _adhd_answers(0, age=20)
+        mixed_five_adult["A"] = ["a1", "a2", "a3", "a4", "b1"]
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", mixed_five_adult, age=17).criterion("A").status,
+            "partial",
+        )
+
+        nine_hyperactive = _adhd_answers(0, age=20)
+        nine_hyperactive["A"] = [f"b{index}" for index in range(1, 10)]
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", nine_hyperactive, age=16).criterion("A").status,
+            "met",
+        )
+
+    def test_duration_boundaries_bool_invalid_and_upper_limits(self) -> None:
+        # GAD lower bound six months.
+        gad = {"A": 6, "B": ["restless", "fatigue", "concentration"], "C": True, "D": {"substance_or_medication": False, "another_medical_condition": False}}
+        self.assertEqual(dsm.evaluate_disorder("gad", gad).criterion("A").status, "met")
+        gad["A"] = 5.9
+        self.assertEqual(dsm.evaluate_disorder("gad", gad).criterion("A").status, "partial")
+        gad["A"] = 0
+        self.assertEqual(dsm.evaluate_disorder("gad", gad).criterion("A").status, "not_met")
+        gad["A"] = False
+        self.assertEqual(dsm.evaluate_disorder("gad", gad).criterion("A").status, "not_met")
+        gad["A"] = True
+        self.assertEqual(dsm.evaluate_disorder("gad", gad).criterion("A").status, "met")
+        for bad in (-1, "nan", float("inf"), "not-a-number"):
+            with self.subTest(bad=bad):
+                gad["A"] = bad
+                self.assertEqual(
+                    dsm.evaluate_disorder("gad", gad).criterion("A").status,
+                    "unchecked",
+                )
+
+        acute = dsm.evaluate_disorder("acute_stress", {"C": 1})
+        self.assertEqual(acute.criterion("C").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("acute_stress", {"C": 0.1}).criterion("C").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("acute_stress", {"C": 0.05}).criterion("C").status, "partial")
+        self.assertEqual(dsm.evaluate_disorder("acute_stress", {"C": 1.1}).criterion("C").status, "not_met")
+
+        # Schizophreniform duration is one month up to but not including six months.
+        self.assertEqual(dsm.evaluate_disorder("schizophreniform", {"B": 5.9}).criterion("B").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("schizophreniform", {"B": 6}).criterion("B").status, "not_met")
+        self.assertEqual(dsm.evaluate_disorder("schizophreniform", {"B": 0.5}).criterion("B").status, "partial")
+
+        self.assertEqual(dsm.evaluate_disorder("adjustment_disorder", {"C": 6}).criterion("C").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("adjustment_disorder", {"C": 7}).criterion("C").status, "not_met")
+
+    def test_age_adjusted_duration_and_symptom_thresholds(self) -> None:
+        # Persistent depressive disorder: one year under 18, two years at 18+.
+        self.assertEqual(dsm.evaluate_disorder("persistent_depressive", {"B": 12}, age=16).criterion("B").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("persistent_depressive", {"B": 12}, age=18).criterion("B").status, "partial")
+        self.assertEqual(dsm.evaluate_disorder("persistent_depressive", {"B": 24}, age=18).criterion("B").status, "met")
+        # Cyclothymic: one year under 18, two years at 18+.
+        self.assertEqual(dsm.evaluate_disorder("cyclothymic", {"A": 12}, age=17).criterion("A").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("cyclothymic", {"A": 12}, age=18).criterion("A").status, "partial")
+        self.assertEqual(dsm.evaluate_disorder("cyclothymic", {"A": 24}, age=18).criterion("A").status, "met")
+        # Prolonged grief: six months under 18, twelve months at 18+.
+        self.assertEqual(dsm.evaluate_disorder("prolonged_grief", {"C": 6}, age=16).criterion("C").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("prolonged_grief", {"C": 6}, age=18).criterion("C").status, "partial")
+        self.assertEqual(dsm.evaluate_disorder("prolonged_grief", {"C": 12}, age=18).criterion("C").status, "met")
+
+        # GAD symptom threshold: one in children/adolescents, three in adults.
+        one_symptom = {"B": ["restless"]}
+        self.assertEqual(dsm.evaluate_disorder("gad", one_symptom, age=17).criterion("B").status, "met")
+        self.assertEqual(dsm.evaluate_disorder("gad", one_symptom, age=18).criterion("B").status, "partial")
+        three = {"B": ["restless", "fatigue", "concentration"]}
+        self.assertEqual(dsm.evaluate_disorder("gad", three, age=18).criterion("B").status, "met")
+
+    def test_required_core_items_and_cross_setting_impairment(self) -> None:
+        # Persistent depressive disorder requires low mood plus two associated symptoms.
+        without_core = {
+            "A": ["appetite", "sleep", "energy"],
+            "B": 24,
+            "C": True,
+            "D": {"substance_or_medication": False, "another_medical_condition": False, "psychotic_disorder": False},
+        }
+        self.assertEqual(dsm.evaluate_disorder("persistent_depressive", without_core).criterion("A").status, "partial")
+        with_core = dict(without_core, A=["low_mood", "appetite", "sleep"])
+        self.assertEqual(dsm.evaluate_disorder("persistent_depressive", with_core).status, "meets_threshold")
+        self.assertEqual(
+            dsm.screener_hints("persistent_depressive", "phq2", (0, 2))["A"]["items"],
+            ["low_mood"],
+        )
+
+        # Premenstrual dysphoric disorder requires at least one mood symptom.
+        no_mood = {
+            "A": True,
+            "B": ["interest", "concentration", "energy", "appetite", "sleep"],
+            "C": True,
+            "D": {"another_mental_disorder": False, "substance_or_medication": False},
+        }
+        self.assertEqual(dsm.evaluate_disorder("premenstrual_dysphoric", no_mood).criterion("B").status, "partial")
+        with_mood = dict(no_mood, B=["mood_swings", "interest", "concentration", "energy", "appetite"])
+        self.assertEqual(dsm.evaluate_disorder("premenstrual_dysphoric", with_mood).status, "meets_threshold")
+
+        # Bipolar I requires mood elevation/irritability plus three associated symptoms.
+        no_mood_bp = {"A": ["inflated", "sleep", "talkative"], "B": 1, "C": True, "D": {"substance_or_medication": False, "another_medical_condition": False}}
+        self.assertEqual(dsm.evaluate_disorder("bipolar_i", no_mood_bp).criterion("A").status, "partial")
+        with_mood_bp = dict(no_mood_bp, A=["mood", "inflated", "sleep", "talkative"])
+        self.assertEqual(dsm.evaluate_disorder("bipolar_i", with_mood_bp).status, "meets_threshold")
+
+        # DMDD outburst count and more-than-one-setting impairment.
+        dmdd = {
+            "A": 2,
+            "B": 12,
+            "C": ["home"],
+            "D": {"bipolar_disorder": False, "substance_or_medication": False, "another_medical_condition": False},
+        }
+        partial = dsm.evaluate_disorder("disruptive_mood_dysregulation", dmdd)
+        self.assertEqual(partial.criterion("A").status, "partial")
+        self.assertEqual(partial.criterion("C").status, "partial")
+        dmdd["A"] = 3
+        dmdd["C"] = ["home", "school"]
+        met = dsm.evaluate_disorder("disruptive_mood_dysregulation", dmdd)
+        self.assertEqual(met.criterion("A").status, "met")
+        self.assertEqual(met.criterion("C").status, "met")
+        self.assertEqual(met.status, "meets_threshold")
+        dmdd["C"] = True
+        self.assertEqual(dsm.evaluate_disorder("disruptive_mood_dysregulation", dmdd).criterion("C").status, "met")
+        dmdd["C"] = False
+        self.assertEqual(dsm.evaluate_disorder("disruptive_mood_dysregulation", dmdd).criterion("C").status, "not_met")
+
+    def test_age_minimum_required_criteria(self) -> None:
+        enuresis = {"A": True, "B": True, "C": {"another_medical_condition": False, "substance_or_medication": False}}
+        self.assertEqual(dsm.evaluate_disorder("enuresis", enuresis, age=4).criterion("B").status, "not_met")
+        self.assertEqual(dsm.evaluate_disorder("enuresis", enuresis, age=5).criterion("B").status, "met")
+        encopresis = {"A": True, "B": True, "C": {"another_medical_condition": False}}
+        self.assertEqual(dsm.evaluate_disorder("encopresis", encopresis, age=3).criterion("B").status, "not_met")
+        self.assertEqual(dsm.evaluate_disorder("encopresis", encopresis, age=4).criterion("B").status, "met")
+        antisocial = {"A": ["law", "deceit", "impulsive"], "B": True, "C": True}
+        self.assertEqual(dsm.evaluate_disorder("antisocial_pd", antisocial, age=17).criterion("B").status, "not_met")
+        self.assertEqual(dsm.evaluate_disorder("antisocial_pd", antisocial, age=18).status, "meets_threshold")
+
+    def test_invalid_answers_and_age_errors_are_explicit(self) -> None:
+        with self.assertRaises(ValueError):
+            dsm.evaluate_disorder("mdd", [])  # type: ignore[arg-type]
+        for bad_age in (-1, True, 1.5, "18"):
+            with self.subTest(age=bad_age):
+                with self.assertRaises(ValueError):
+                    dsm.evaluate_disorder("adhd", {}, age=bad_age)  # type: ignore[arg-type]
+
+    def test_unknown_modifier_and_invalid_subtype_do_not_crash(self) -> None:
+        unknown_modifier = dsm.evaluate_disorder("mdd", {}, modifier="made_up")
+        self.assertIsNotNone(unknown_modifier.code_error)
+        self.assertEqual(unknown_modifier.icd10_code, "F32.9")
+        bad_subtype = dsm.evaluate_disorder("adhd", {}, subtype_id="not-a-subtype")
+        self.assertIsNotNone(bad_subtype.code_error)
+        self.assertEqual(bad_subtype.icd10_code, "F90.0")
+        list_subtype = dsm.evaluate_disorder("adhd", {}, subtype_id=["inattentive", "combined"])  # type: ignore[arg-type]
+        self.assertIsNotNone(list_subtype.code_error)
+        self.assertEqual(list_subtype.icd10_code, "F90.0")
+        bad_specifier = dsm.evaluate_disorder(
+            "mdd", {}, specifiers={"severity": ["mild", "severe"]}
+        )
+        self.assertIsNotNone(bad_specifier.code_error)
+        self.assertEqual(bad_specifier.specifiers, {})
+
+
+class AuditRegressionTests(unittest.TestCase):
+    def test_dmdd_outburst_count_treats_one_as_partial_not_met(self) -> None:
+        base = {
+            "B": 12,
+            "C": ["home", "school"],
+            "D": {"bipolar_disorder": False, "substance_or_medication": False, "another_medical_condition": False},
+        }
+        one = dsm.evaluate_disorder("disruptive_mood_dysregulation", dict(base, A=1))
+        self.assertEqual(one.criterion("A").status, "partial")
+        self.assertNotEqual(one.status, "meets_threshold")
+        two = dsm.evaluate_disorder("disruptive_mood_dysregulation", dict(base, A=2))
+        self.assertEqual(two.criterion("A").status, "partial")
+        three = dsm.evaluate_disorder("disruptive_mood_dysregulation", dict(base, A=3))
+        self.assertEqual(three.criterion("A").status, "met")
+        self.assertEqual(three.status, "meets_threshold")
+        for bad in (-1, True, float("nan"), float("inf")):
+            with self.subTest(bad=bad):
+                # True is a boolean presence answer; it must not bypass min_count.
+                result = dsm.evaluate_disorder("disruptive_mood_dysregulation", dict(base, A=bad))
+                self.assertNotEqual(result.criterion("A").status, "met")
+
+    def test_missing_age_keeps_age_gated_criteria_unverified(self) -> None:
+        enuresis = {"A": True, "B": True, "C": {"another_medical_condition": False, "substance_or_medication": False}}
+        unknown_age = dsm.evaluate_disorder("enuresis", enuresis)
+        self.assertEqual(unknown_age.criterion("B").status, "unchecked")
+        self.assertNotEqual(unknown_age.status, "meets_threshold")
+        self.assertTrue(unknown_age.provisional)
+        self.assertEqual(
+            dsm.evaluate_disorder("antisocial_pd", {}, age=None).status,
+            "unchecked",
+        )
+
+        gad = {
+            "A": 6,
+            "B": ["restless"],
+            "C": True,
+            "D": {"substance_or_medication": False, "another_medical_condition": False},
+        }
+        unknown_gad = dsm.evaluate_disorder("gad", gad)
+        self.assertEqual(unknown_gad.criterion("B").status, "partial")
+        self.assertNotEqual(unknown_gad.status, "meets_threshold")
+        self.assertEqual(
+            dsm.evaluate_disorder("gad", dict(gad, B=["restless", "fatigue", "concentration"])).status,
+            "meets_threshold",
+        )
+        pdd = {"A": ["low_mood", "appetite", "sleep"], "B": 12, "C": True, "D": {"substance_or_medication": False, "another_medical_condition": False, "psychotic_disorder": False}}
+        self.assertEqual(
+            dsm.evaluate_disorder("persistent_depressive", pdd).criterion("B").status,
+            "partial",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("persistent_depressive", dict(pdd, B=24)).criterion("B").status,
+            "met",
+        )
+
+    def test_ptsd_duration_requires_more_than_one_month(self) -> None:
+        self.assertEqual(
+            dsm.evaluate_disorder("ptsd", {"F": 1}).criterion("F").status,
+            "partial",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("ptsd", {"F": 1.01}).criterion("F").status,
+            "met",
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("ptsd", {"F": 0}).criterion("F").status,
+            "not_met",
+        )
+
+    def test_malformed_answers_and_screener_inputs_are_rejected_safely(self) -> None:
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {"A": {"depressed_mood": "false", "anhedonia": None, "sleep": 2}}).criterion("A").checked_count,
+            0,
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {"A": {"depressed_mood": True, "sleep": 1}}).criterion("A").checked_count,
+            2,
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("mdd", {"A": [None, 1, "depressed_mood", ""]}).criterion("A").checked_count,
+            1,
+        )
+        self.assertEqual(
+            dsm.evaluate_disorder("adhd", {"C": {"home": "no", "school": "yes"}}).criterion("C").status,
+            "partial",
+        )
+        for bad_answers in (None, "12", 4, (2, True), (2, -1), (2, "3"), (2, 1.0)):
+            with self.subTest(answers=bad_answers):
+                with self.assertRaises(ValueError):
+                    dsm.screener_hints("mdd", "phq2", bad_answers)  # type: ignore[arg-type]
+        self.assertEqual(dsm.screener_hints("mdd", "phq2", (None, None)), {})
+        hints = dsm.screener_hints("mdd", "phq2", (2, 0))
+        self.assertTrue(hints["A"]["unverified"])
+        self.assertEqual(hints["A"]["source"], "screener_carry_over")
+        with self.assertRaises(ValueError):
+            dsm.differential_matrix(7)  # type: ignore[arg-type]
+
+    def test_unknown_modifier_is_normalized_and_other_reason_is_recorded(self) -> None:
+        unknown = dsm.evaluate_disorder("mdd", {}, modifier="made_up")
+        self.assertEqual(unknown.modifier, "none")
+        self.assertIsNotNone(unknown.code_error)
+        other = dsm.evaluate_disorder(
+            "mdd",
+            {},
+            modifier="other_specified",
+            reason="Brief recurrent episodes",
+        )
+        self.assertIn("Brief recurrent episodes", other.label)
+        self.assertIn("Brief recurrent episodes", other.icd10_notes)
+        excluded = dsm.evaluate_disorder(
+            "adhd",
+            {**_adhd_answers(6, age=20), "E": {"another_mental_disorder": True, "psychotic_episode": False}},
+            age=20,
+            modifier="provisional",
+        )
+        self.assertEqual(excluded.status, "excluded")
+        self.assertFalse(excluded.provisional)
+
+    def test_schema_mappings_cover_expanded_catalog_and_operational_data(self) -> None:
+        bundle = dsm.load_schema_bundle()
+        self.assertEqual(
+            dsm.disorders_for_screener("phq9")[0]["id"],
+            "mdd",
+        )
+        self.assertIn("audit_c", dsm.screeners_for_disorder(bundle.disorder("alcohol_use")))
+        self.assertIn("pc_ptsd5", dsm.screeners_for_disorder(bundle.disorder("ptsd")))
+        self.assertIn("msi_bpd", dsm.screeners_for_disorder(bundle.disorder("borderline_pd")))
+        self.assertTrue(bundle.disorder("mild_ncd")["icd10_notes"])
+        self.assertTrue(bundle.disorder("delirium")["icd10_notes"])
+        # Data must stay operational and short, not copied book prose.
+        for disorder in bundle.disorders:
+            for criterion in disorder.get("criteria", []):
+                self.assertLess(len(str(criterion.get("text") or "")), 500)
+                self.assertNotIn("©", str(criterion))
+                for item in criterion.get("items", []) or []:
+                    self.assertLess(len(str(item.get("text") or "")), 300)
+
+
+class SpecifierAndCodeEdgeTests(unittest.TestCase):
+    def test_specifier_input_validation(self) -> None:
+        mdd = dsm.load_schema_bundle().disorder("mdd")
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(mdd, {"severity": "mild"})  # type: ignore[dict-item]
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(mdd, {"severity": 3})  # type: ignore[dict-item]
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(mdd, {"severity": [1]})  # type: ignore[list-item]
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(mdd, "anxious")  # type: ignore[arg-type]
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(mdd, 7)  # type: ignore[arg-type]
+        self.assertEqual(dsm.resolve_specifiers(mdd, {"severity": None}), {})
+        self.assertEqual(
+            dsm.resolve_specifiers(mdd, {"severity": ["mild", "mild"]}),
+            {"severity": ("mild",)},
+        )
+        # A flat list rejects two options from a single-choice group.
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(mdd, ["mild", "moderate"])
+        flat_multi = dsm.resolve_specifiers(mdd, ["anxious", "seasonal", "mild"])
+        self.assertEqual(flat_multi["severity"], ("mild",))
+        self.assertEqual(flat_multi["features"], ("anxious", "seasonal"))
+
+    def test_ambiguous_flat_specifier_and_subtype_exclusivity(self) -> None:
+        custom = {
+            "id": "custom",
+            "subtypes": [{"id": "one"}, {"id": "two"}],
+            "specifiers": [
+                {"id": "alpha", "multiple": True, "options": [{"id": "shared"}, {"id": "a"}]},
+                {"id": "beta", "multiple": True, "options": [{"id": "shared"}, {"id": "b"}]},
+            ],
+            "criteria": [],
+        }
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_specifiers(custom, ["shared"])
+        self.assertEqual(
+            dsm.resolve_specifiers(custom, {"alpha": ["shared"], "beta": ["shared"]}),
+            {"alpha": ("shared",), "beta": ("shared",)},
+        )
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_subtype(custom, ["one", "two"])  # type: ignore[arg-type]
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_subtype(custom, "three")
+        self.assertEqual(dsm.resolve_subtype(custom, "one"), "one")
+
+    def test_dynamic_codes_and_notes(self) -> None:
+        bundle = dsm.load_schema_bundle()
+        social = bundle.disorder("social_anxiety")
+        base = dsm.resolve_icd10(social)
+        self.assertEqual(base["effective_code"], "F40.10")
+        performance = dsm.resolve_icd10(social, specifiers={"performance": ["performance_only"]})
+        self.assertEqual(performance["effective_code"], "F40.11")
+        self.assertIn("Performance only", performance["notes"])
+        conflict = {
+            "id": "conflict",
+            "icd10_code": "F00.0",
+            "specifiers": [
+                {"id": "a", "multiple": False, "options": [{"id": "x", "icd10_code": "F00.1"}]},
+                {"id": "b", "multiple": False, "options": [{"id": "y", "icd10_code": "F00.2"}]},
+            ],
+        }
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_icd10(conflict, specifiers={"a": ["x"], "b": ["y"]})
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_icd10(bundle.disorder("mdd"), modifier="other_specified", reason="   ")
+        with self.assertRaises(dsm.CodeResolutionError):
+            dsm.resolve_icd10(bundle.disorder("mdd"), modifier="other_specified", reason=123)  # type: ignore[arg-type]
+        self.assertIn(
+            "Other specified status",
+            dsm.resolve_icd10(bundle.disorder("mdd"), modifier="other_specified", reason="brief episodes")["notes"],
+        )
+        self.assertEqual(
+            dsm.resolve_icd10(bundle.disorder("adjustment_disorder"), subtype_id="mixed")["effective_code"],
+            "F43.23",
+        )
+
+
+class SchemaValidationTests(unittest.TestCase):
+    def test_schema_validation_reports_no_problems_and_hints_resolve(self) -> None:
+        self.assertEqual(dsm.validate_schema(), [])
+        self.assertIn("low_mood", dsm.screener_hints("persistent_depressive", "phq2", (0, 2))["A"]["items"])
+        self.assertIn("depressed_mood", dsm.screener_hints("mdd", "phq2", (0, 2))["A"]["items"])
+        self.assertEqual(dsm.search_disorders(None)[0]["id"], "adhd")  # type: ignore[arg-type]
+        self.assertEqual(dsm.search_disorders("", screener_match=False, z_code=True)[0]["chapter"], "other_conditions")
 
 
 class DifferentialTests(unittest.TestCase):
@@ -392,6 +827,88 @@ class LocalPDFIndexTests(unittest.TestCase):
             self.assertTrue(found["Attention-Deficit"])
             self.assertFalse(found["Schizophrenia"])
             self.assertTrue(dsm.extract_pdf_text_chunks(pdf))
+            self.assertTrue(dsm.find_terms_in_pdf(pdf, ["attention-deficit"])["attention-deficit"])
+            self.assertEqual(dsm.find_terms_in_pdf(pdf, []), {})
+
+    def test_corrupt_index_values_are_dropped_and_paths_validated(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            target = base / "dsm_pdf_index.json"
+            target.write_text(
+                '{"pdf_path": "  /tmp/manual.pdf  ", "pages": {"adhd": 12, "bad_bool": true, "bad_zero": 0, "bad_str": "7", "bad_neg": -2, "": 4}}',
+                encoding="utf-8",
+            )
+            loaded = dsm.load_pdf_index(target)
+            self.assertEqual(loaded["pdf_path"], "/tmp/manual.pdf")
+            self.assertEqual(loaded["pages"], {"adhd": 12})
+            target.write_text("not json", encoding="utf-8")
+            self.assertEqual(dsm.load_pdf_index(target), {"pdf_path": "", "pages": {}})
+            with self.assertRaises(dsm.PDFIndexError):
+                dsm.save_pdf_index("/tmp/notes.txt", {"adhd": 1}, path=target)
+            with self.assertRaises(dsm.PDFIndexError):
+                dsm.save_pdf_index("/tmp/manual.pdf", {"  ": 1}, path=target)
+            dsm.save_pdf_index("/tmp/manual.pdf", {"adhd": 1}, path=target)
+            self.assertEqual(dsm.load_pdf_index(target)["pages"], {"adhd": 1})
+
+    def test_corrupt_encrypted_and_unreadable_pdfs_never_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            encrypted = base / "encrypted.pdf"
+            encrypted.write_bytes(
+                b"%PDF-1.7\n1 0 obj\n<< /Filter /Standard /V 5 /R 6 >>\nendobj\n"
+                b"2 0 obj\n<< /Filter /FlateDecode >>\nstream\nnot-zlib-data\nendstream\nendobj\n%%EOF\n"
+            )
+            self.assertEqual(dsm.extract_pdf_text_chunks(encrypted), ())
+            self.assertEqual(dsm.find_terms_in_pdf(encrypted, ["adhd"]), {"adhd": False})
+
+            corrupt = base / "corrupt.pdf"
+            corrupt.write_bytes(b"%PDF-1.4\nstream\n\x00\xffbroken")
+            self.assertEqual(dsm.extract_pdf_text_chunks(corrupt), ())
+            self.assertEqual(
+                dsm.find_terms_in_pdf(corrupt, ["anything"]), {"anything": False}
+            )
+
+            target = base / "index.json"
+            target.write_bytes(b"\xff\xfe\x00not utf8")
+            self.assertEqual(dsm.load_pdf_index(target), {"pdf_path": "", "pages": {}})
+            with self.assertRaises(dsm.PDFIndexError):
+                dsm.extract_pdf_text_chunks(base / "missing.pdf")
+            with self.assertRaises(dsm.PDFIndexError):
+                dsm.extract_pdf_text_chunks(base)  # type: ignore[arg-type]
+
+    def test_pdf_index_write_is_private_atomic_and_leaves_no_temp_files(self) -> None:
+        import os
+        import stat
+
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            target = base / "index.json"
+            dsm.save_pdf_index(str(base / "manual.pdf"), {"adhd": 10}, path=target)
+            mode = stat.S_IMODE(os.stat(target).st_mode)
+            self.assertEqual(mode & 0o077, 0)
+            self.assertEqual(
+                [item.name for item in base.iterdir() if ".tmp" in item.name],
+                [],
+            )
+            self.assertEqual(dsm.load_pdf_index(target)["pages"], {"adhd": 10})
+
+    def test_flate_stream_text_is_extracted(self) -> None:
+        import zlib
+
+        with tempfile.TemporaryDirectory() as raw:
+            pdf = Path(raw) / "compressed.pdf"
+            content = b"BT (Suicidal ideation check) Tj ET"
+            compressed = zlib.compress(content)
+            pdf.write_bytes(
+                b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length "
+                + str(len(compressed)).encode("ascii")
+                + b" >>\nstream\n"
+                + compressed
+                + b"\nendstream\nendobj\n%%EOF\n"
+            )
+            chunks = dsm.extract_pdf_text_chunks(pdf)
+            self.assertTrue(any("Suicidal" in chunk for chunk in chunks))
+            self.assertTrue(dsm.find_terms_in_pdf(pdf, ["suicidal"])["suicidal"])
 
 
 if __name__ == "__main__":

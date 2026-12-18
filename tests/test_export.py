@@ -2,10 +2,21 @@
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
+import logging
+import os
+import re
+import socket
+import stat
+import subprocess
 import tempfile
 import unittest
+import urllib.request
+import webbrowser
 from pathlib import Path
+from unittest import mock
 
 from mental_health_check.reports import (
     FOOTER_LOCAL,
@@ -17,6 +28,7 @@ from mental_health_check.reports import (
     render_report,
     write_report,
 )
+from mental_health_check.reports.report import _wrap_lines
 
 
 def sample_context() -> dict:
@@ -195,6 +207,183 @@ class ReportWriteTests(unittest.TestCase):
             with self.assertRaises(ReportError):
                 write_report(Path(raw) / "x", "docx", data)
             self.assertEqual(list(Path(raw).iterdir()), [])
+
+    def test_empty_and_invalid_paths_raise_report_error(self) -> None:
+        data = build_report_data({})
+        for bad in ("", "   ", None, "."):
+            with self.subTest(path=bad):
+                with self.assertRaises(ReportError):
+                    write_report(bad, "md", data)
+
+    def test_build_and_render_make_no_file_or_network_calls(self) -> None:
+        real_open = builtins.open
+        real_os_open = os.open
+        writes: list[str] = []
+
+        def guarded_open(file, mode="r", *args, **kwargs):
+            mode_text = str(mode)
+            if any(flag in mode_text for flag in ("w", "a", "x", "+")):
+                writes.append(str(file))
+                raise AssertionError(f"Unexpected report write: {file!r}")
+            return real_open(file, mode, *args, **kwargs)
+
+        def guarded_os_open(path, flags, *args, **kwargs):
+            if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND):
+                writes.append(str(path))
+                raise AssertionError(f"Unexpected report os.open write: {path!r}")
+            return real_os_open(path, flags, *args, **kwargs)
+
+        def blocked(name):
+            def _fail(*args, **kwargs):
+                raise AssertionError(f"Unexpected report call: {name}")
+            return _fail
+
+        context = sample_context()
+        with mock.patch.object(builtins, "open", guarded_open), mock.patch.object(
+            io, "open", guarded_open
+        ), mock.patch.object(os, "open", guarded_os_open), mock.patch.object(
+            Path, "write_text", blocked("Path.write_text")
+        ), mock.patch.object(
+            Path, "write_bytes", blocked("Path.write_bytes")
+        ), mock.patch.object(
+            os, "mkdir", blocked("os.mkdir")
+        ), mock.patch.object(
+            os, "replace", blocked("os.replace")
+        ), mock.patch.object(
+            socket, "socket", blocked("socket.socket")
+        ), mock.patch.object(
+            socket, "create_connection", blocked("socket.create_connection")
+        ), mock.patch.object(
+            urllib.request, "urlopen", blocked("urllib.request.urlopen")
+        ), mock.patch.object(
+            webbrowser, "open", blocked("webbrowser.open")
+        ), mock.patch.object(
+            subprocess, "Popen", blocked("subprocess.Popen")
+        ), mock.patch.object(
+            logging.Logger, "_log", blocked("logging.Logger._log")
+        ):
+            data = build_report_data(context)
+            markdown_from_data(data)
+            json_from_data(data)
+            render_report(data, "md")
+            render_report(data, "json")
+            render_report(data, "pdf")
+        self.assertEqual(writes, [])
+
+    def test_written_files_are_private_and_temp_removed_on_failure(self) -> None:
+        data = build_report_data(sample_context())
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            target = write_report(base / "summary.md", "md", data)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            self.assertEqual([item.name for item in base.iterdir()], ["summary.md"])
+            with mock.patch.object(os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(ReportError):
+                    write_report(base / "failed.md", "md", data)
+            self.assertEqual([item.name for item in base.iterdir()], ["summary.md"])
+
+    def test_long_words_are_wrapped_without_loss(self) -> None:
+        word = "q" * 250
+        lines = _wrap_lines("prefix " + word + " suffix", width=40)
+        self.assertTrue(all(len(line) <= 40 for line in lines))
+        self.assertEqual("".join(lines).replace(" ", ""), "prefix" + word + "suffix")
+        self.assertEqual("".join(lines).count("q"), 250)
+
+    def test_markdown_neutralizes_html_links_formulas_and_structure_injection(self) -> None:
+        context = {
+            "notes": '=HYPERLINK("http://evil","click")\n# Injected heading\n## Another\n- fake bullet\n<script>alert(1)</script>',
+            "screeners": [
+                {
+                    "instrument_id": "phq2",
+                    "name": "Dep ### injected\n## Heading",
+                    "score": 1,
+                    "max_score": 6,
+                    "item_endorsements": ["[link](http://evil) *bold* _under_ `code`"],
+                }
+            ],
+            "cross_cutting": {
+                "answered": 1,
+                "total": 1,
+                "domains": [
+                    {"name": "Dep | <b>x</b> | [y](z)", "score": 1, "max_score": 2, "elevated": False}
+                ],
+            },
+            "cultural_context": {"idioms": "<img src=x onerror=alert(1)>", "empty": "  "},
+        }
+        data = build_report_data(context)
+        md = markdown_from_data(data)
+        self.assertNotIn("<script>", md)
+        self.assertNotIn("<b>", md)
+        self.assertIn("\\<img src=x onerror=alert(1)\\>", md)
+        self.assertIsNone(re.search(r"(?<!\\)<(?:img|script|b)\b", md))
+        self.assertNotIn("\n# Injected heading", md)
+        self.assertNotIn("\n## Another", md)
+        self.assertIn("\\# Injected heading", md)
+        self.assertIn("'=HYPERLINK", md)
+        self.assertIn("\\[link\\]", md)
+        self.assertIn("Dep \\| \\<b\\>x\\</b\\> \\| \\[y\\]", md)
+        self.assertNotIn("empty", data["cultural_context"])
+        # Structural headings from the report itself are unchanged.
+        self.assertTrue(md.startswith("# Clinician Prep Summary"))
+        self.assertIn("\n## Completed Screening Screens\n", md)
+        self.assertIn("Not a diagnosis.", "\n".join(md.splitlines()[:8]))
+
+    def test_json_escapes_html_and_survives_weird_values(self) -> None:
+        context = {
+            "notes": '<script>alert("x")</script> & "quoted"',
+            "screeners": [
+                {
+                    "instrument_id": "phq2",
+                    "score": float("nan"),
+                    "inf": float("inf"),
+                    "object": {1, 2},
+                    "nested": {"bad": float("-inf")},
+                }
+            ],
+            "stressors": "not-a-list",
+            "cultural_context": "not-a-mapping",
+        }
+        data = build_report_data(context)
+        raw = json_from_data(data)
+        self.assertNotIn("<script>", raw)
+        self.assertNotIn("</script>", raw)
+        self.assertIn("\\u003cscript\\u003e", raw)
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["notes"], '<script>alert("x")</script> & "quoted"')
+        self.assertIsNone(parsed["screeners"][0]["score"])
+        self.assertIsNone(parsed["screeners"][0]["inf"])
+        self.assertIsNone(parsed["screeners"][0]["nested"]["bad"])
+        self.assertEqual(parsed["stressors"], [])
+        self.assertEqual(parsed["cultural_context"], {})
+        # Rendering raw data with NaN still produces valid strict JSON.
+        self.assertEqual(json_from_data({"value": float("nan")}) is not None, True)
+        json.loads(json_from_data({"value": float("nan")}))
+
+    def test_pdf_escapes_controls_and_parentheses_in_user_content(self) -> None:
+        data = build_report_data(
+            {
+                "notes": "close ) open ( backslash \\ newline\x00null\x07bell </script>",
+                "screeners": [{"instrument_id": "phq2", "name": "bad ) ( name", "score": 1}],
+            }
+        )
+        pdf = render_report(data, "pdf")
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        self.assertTrue(pdf.rstrip().endswith(b"%%EOF"))
+        self.assertNotIn(b"\x00", pdf)
+        self.assertNotIn(b"\x07", pdf)
+        self.assertIn(b"\\)", pdf)
+        self.assertIn(b"\\(", pdf)
+        self.assertIn(b"Not a diagnosis", pdf)
+
+    def test_nul_path_is_rejected_without_side_effects(self) -> None:
+        data = build_report_data({})
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            for bad in ("bad\x00name.md", Path(str(base / "x\x00y.md"))):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ReportError):
+                        write_report(bad, "md", data)
+            self.assertEqual(list(base.iterdir()), [])
 
 
 if __name__ == "__main__":

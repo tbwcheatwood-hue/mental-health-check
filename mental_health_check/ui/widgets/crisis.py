@@ -24,16 +24,50 @@ def clear_crisis_banner(app: Any) -> None:
         except tk.TclError:
             pass
     app.crisis_banner_frame = None
+    for attribute in (
+        "crisis_banner_body_label",
+        "crisis_banner_detail_label",
+        "crisis_banner_palette",
+    ):
+        if hasattr(app, attribute):
+            setattr(app, attribute, None)
+    for key in ("acknowledge_crisis", "banner_safety_plan"):
+        buttons = getattr(app, "extra_buttons", None)
+        if isinstance(buttons, dict):
+            buttons.pop(key, None)
 
 
-def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
+def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame | None:
     """Create or refresh the crisis banner in the shell's banner slot."""
 
-    clear_crisis_banner(app)
     reasons = tuple(getattr(app, "crisis_reasons", ()) or ())
     if not reasons or getattr(app, "crisis_acknowledged", False):
+        clear_crisis_banner(app)
         return None
     palette = app.palette
+    existing = getattr(app, "crisis_banner_frame", None)
+    if existing is not None:
+        try:
+            if (
+                existing.winfo_exists()
+                and getattr(app, "crisis_banner_palette", None) == palette.alert_bg
+            ):
+                detail = getattr(app, "crisis_banner_detail_label", None)
+                if detail is not None and detail.winfo_exists():
+                    detail.configure(text="Reason: " + " ".join(reasons))
+                buttons = getattr(app, "extra_buttons", {})
+                ack_button = buttons.get("acknowledge_crisis")
+                plan_button = buttons.get("banner_safety_plan")
+                if (
+                    ack_button is not None
+                    and ack_button.winfo_exists()
+                    and plan_button is not None
+                    and plan_button.winfo_exists()
+                ):
+                    return existing
+        except tk.TclError:
+            pass
+    clear_crisis_banner(app)
     slot = app.banner_slot
     slot.configure(bg=palette.alert_bg)
     frame = tk.Frame(
@@ -47,6 +81,7 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
     )
     frame.pack(fill="x", padx=24, pady=(10, 0))
     app.crisis_banner_frame = frame
+    app.crisis_banner_palette = palette.alert_bg
 
     row = tk.Frame(frame, bg=palette.alert_bg)
     row.pack(fill="x")
@@ -60,7 +95,7 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
         bg=palette.alert_bg,
         anchor="w",
     ).pack(fill="x")
-    tk.Label(
+    body_label = tk.Label(
         left,
         text=BANNER_BODY,
         font=app.fonts["body_bold"],
@@ -68,10 +103,12 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
         bg=palette.alert_bg,
         anchor="w",
         justify="left",
-        wraplength=620,
-    ).pack(fill="x", pady=(4, 2))
+        wraplength=420,
+    )
+    body_label.pack(fill="x", pady=(4, 2))
+    app.crisis_banner_body_label = body_label
     detail = "Reason: " + " ".join(reasons)
-    tk.Label(
+    detail_label = tk.Label(
         left,
         text=detail,
         font=app.fonts["small"],
@@ -79,8 +116,24 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
         bg=palette.alert_bg,
         anchor="w",
         justify="left",
-        wraplength=620,
-    ).pack(fill="x")
+        wraplength=420,
+    )
+    detail_label.pack(fill="x")
+    app.crisis_banner_detail_label = detail_label
+
+    def adjust_wrap(event: tk.Event) -> None:
+        try:
+            wrap = max(200, min(760, int(event.width) - 230))
+        except (TypeError, ValueError):
+            return
+        for label in (body_label, detail_label):
+            try:
+                if label.winfo_exists():
+                    label.configure(wraplength=wrap)
+            except tk.TclError:
+                pass
+
+    frame.bind("<Configure>", adjust_wrap, add="+")
 
     actions = tk.Frame(row, bg=palette.alert_bg)
     actions.pack(side="right", anchor="n", padx=(12, 0))
@@ -92,6 +145,7 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
         relief="flat",
         borderwidth=0,
         highlightthickness=2,
+        takefocus=True,
         cursor="hand2",
         bg=palette.accent,
         fg=palette.on_accent,
@@ -113,6 +167,7 @@ def build_crisis_banner(app: Any, parent: tk.Misc) -> tk.Frame:
         relief="flat",
         borderwidth=0,
         highlightthickness=2,
+        takefocus=True,
         cursor="hand2",
         bg=palette.surface,
         fg=palette.ink,

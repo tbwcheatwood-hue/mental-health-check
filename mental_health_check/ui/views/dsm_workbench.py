@@ -33,12 +33,17 @@ MODIFIER_OPTIONS = (
 
 def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, bg: str | None = None, **kwargs: Any) -> tk.Label:
     palette = app.palette
+    if bg is None:
+        try:
+            bg = str(parent.cget("bg"))
+        except tk.TclError:
+            bg = palette.surface
     return tk.Label(
         parent,
         text=text,
         font=app.fonts[font],
         fg=fg or palette.ink,
-        bg=bg or palette.surface,
+        bg=bg,
         anchor="w",
         justify="left",
         **kwargs,
@@ -132,6 +137,7 @@ def render(app: Any, page: tk.Frame) -> None:
     )
     entry.pack(side="left", fill="x", expand=True)
     entry.bind("<Return>", lambda _e: app.set_dsm_query(query_var.get()) or "break")
+    entry.bind("<FocusOut>", lambda _e: app.capture_dsm_query())
     app.dsm_search_entry = entry
     _btn(app, search_row, "Find", lambda: app.set_dsm_query(query_var.get()), key="dsm_search").pack(side="left", padx=(6, 0))
     _lbl(app, left, "Search name, ICD-10-CM code, symptom keyword, chapter or age.", font="small", fg=palette.muted, bg=palette.surface_alt, wraplength=270).pack(fill="x", pady=(4, 6))
@@ -299,8 +305,16 @@ def _render_header(app: Any, parent: tk.Misc, disorder: dict[str, Any], evaluati
             lambda sid=screener_id: app.start_screen(sid),
             key=f"dsm_screener_{screener_id}",
         ).pack(side="left", padx=(8, 0))
-    if evaluation.code_error:
-        _lbl(app, actions, evaluation.code_error, font="small", fg=palette.alert, bg=palette.surface).pack(side="left", padx=(10, 0))
+    error_label = _lbl(
+        app,
+        actions,
+        evaluation.code_error or "",
+        font="small",
+        fg=palette.alert,
+        bg=palette.surface,
+    )
+    error_label.pack(side="left", padx=(10, 0))
+    app.dsm_error_label = error_label
     header_label = _lbl(app, header, evaluation.label, font="small", fg=palette.muted)
     header_label.pack(fill="x", pady=(6, 0))
     app.dsm_header_label = header_label
@@ -421,6 +435,7 @@ def _render_criteria(app: Any, parent: tk.Misc, disorder: dict[str, Any], evalua
             for item in criterion.get("items", []) or []:
                 item_id = str(item["id"])
                 item_var = tk.BooleanVar(master=app.root, value=item_id in checked_set)
+                app.dsm_item_vars[(cid, item_id)] = item_var
                 tk.Checkbutton(
                     card,
                     text=str(item["text"]),
@@ -472,6 +487,7 @@ def _render_criteria(app: Any, parent: tk.Misc, disorder: dict[str, Any], evalua
             gate_answers = answers.get(cid) if isinstance(answers.get(cid), dict) else {}
             for gate in gates:
                 gate_var = tk.BooleanVar(master=app.root, value=bool(gate_answers.get(gate)))
+                app.dsm_gate_vars[(cid, gate)] = gate_var
                 tk.Checkbutton(
                     card,
                     text=f"Rule-out applies: {gate.replace('_', ' ')}",
@@ -494,6 +510,7 @@ def _render_criteria(app: Any, parent: tk.Misc, disorder: dict[str, Any], evalua
             current = answers.get(cid)
             current_bool = bool(current) if not isinstance(current, list) else len(current) >= int(criterion.get("min_settings", 2))
             var = tk.BooleanVar(master=app.root, value=current_bool)
+            app.dsm_value_vars[cid] = var
             tk.Checkbutton(
                 card,
                 text="Present in two or more settings",
@@ -515,6 +532,7 @@ def _render_criteria(app: Any, parent: tk.Misc, disorder: dict[str, Any], evalua
         else:
             current = answers.get(cid)
             var = tk.BooleanVar(master=app.root, value=bool(current))
+            app.dsm_value_vars[cid] = var
             label = "Clinical significance met" if kind in ("impairment", "functional_impact") else "Criterion met"
             tk.Checkbutton(
                 card,
@@ -534,10 +552,6 @@ def _render_criteria(app: Any, parent: tk.Misc, disorder: dict[str, Any], evalua
                 padx=4,
                 pady=2,
             ).pack(fill="x", anchor="w")
-        if kind == "symptom_count":
-            hint = _hint_text(app, disorder["id"], cid)
-            if hint and not any(_hint_text(app, disorder["id"], x) for x in []):
-                pass
 
 
 def _render_specifiers(app: Any, parent: tk.Misc, disorder: dict[str, Any], evaluation: Any) -> None:
@@ -594,6 +608,7 @@ def _render_specifiers(app: Any, parent: tk.Misc, disorder: dict[str, Any], eval
             for option in group.get("options", []) or []:
                 oid = str(option["id"])
                 var = tk.BooleanVar(master=app.root, value=oid in selected)
+                app.dsm_specifier_vars[(gid, oid)] = var
                 tk.Checkbutton(
                     spec_card,
                     text=str(option["name"]),
@@ -615,6 +630,7 @@ def _render_specifiers(app: Any, parent: tk.Misc, disorder: dict[str, Any], eval
         else:
             current = next(iter(selected), "")
             var = tk.StringVar(master=app.root, value=current)
+            app.dsm_specifier_vars[gid] = var
             for option in group.get("options", []) or []:
                 oid = str(option["id"])
                 tk.Radiobutton(
@@ -643,6 +659,7 @@ def _render_specifiers(app: Any, parent: tk.Misc, disorder: dict[str, Any], eval
     _lbl(app, mod_card, "Diagnostic status modifiers", font="h3").pack(fill="x")
     _lbl(app, mod_card, "Status modifiers change the recording format, not the underlying evaluation facts.", font="small", fg=palette.muted).pack(fill="x", pady=(1, 6))
     mod_var = tk.StringVar(master=app.root, value=work.get("modifier", "none"))
+    app.dsm_modifier_var = mod_var
     for value, label in MODIFIER_OPTIONS:
         tk.Radiobutton(
             mod_card,
@@ -683,7 +700,7 @@ def _render_specifiers(app: Any, parent: tk.Misc, disorder: dict[str, Any], eval
     entry.pack(side="left", fill="x", expand=True, padx=(6, 6))
     entry.bind("<Return>", lambda _e: app.set_dsm_reason(reason_var.get()) or "break")
     _btn(app, mod_card, "Apply reason", lambda: app.set_dsm_reason(reason_var.get()), key="dsm_apply_reason").pack(anchor="w", pady=(6, 0))
-    _lbl(
+    spec_code = _lbl(
         app,
         mod_card,
         f"Current ICD-10-CM code: {evaluation.icd10_code or 'none'} · "
@@ -691,7 +708,9 @@ def _render_specifiers(app: Any, parent: tk.Misc, disorder: dict[str, Any], eval
         font="small",
         fg=palette.muted,
         wraplength=560,
-    ).pack(fill="x", pady=(8, 0))
+    )
+    spec_code.pack(fill="x", pady=(8, 0))
+    app.dsm_spec_code_label = spec_code
 
 
 def _render_differential(app: Any, parent: tk.Misc, disorder: dict[str, Any]) -> None:
@@ -784,14 +803,16 @@ def _render_context(app: Any, parent: tk.Misc, disorder: dict[str, Any]) -> None
         _lbl(app, card, f"{label}: {value}", wraplength=560).pack(fill="x", pady=1)
     _lbl(app, card, "Developmental and course notes: " + (" ".join(flags["comorbidity"]) if flags["comorbidity"] else "none recorded."), font="small", fg=palette.muted, wraplength=540).pack(fill="x", pady=(6, 0))
 
-    risk_card = tk.Frame(parent, bg=palette.alert_bg if flags["flag"] else palette.surface, highlightthickness=1, highlightbackground=palette.alert_border if flags["flag"] else palette.border, padx=14, pady=12)
+    high_risk = bool(flags["flag"] or flags["risk_signal"])
+    risk_bg = palette.alert_bg if high_risk else palette.surface
+    risk_card = tk.Frame(parent, bg=risk_bg, highlightthickness=1, highlightbackground=palette.alert_border if high_risk else palette.border, padx=14, pady=12)
     risk_card.pack(fill="x", pady=(0, 8))
-    _lbl(app, risk_card, "Comorbidity and risk signals", font="h3", bg=palette.alert_bg if flags["flag"] else palette.surface).pack(fill="x")
-    _lbl(app, risk_card, "Common co-occurring conditions: " + (", ".join(flags["comorbidity"]) or "none recorded."), bg=palette.alert_bg if flags["flag"] else palette.surface, wraplength=540).pack(fill="x", pady=(2, 4))
+    _lbl(app, risk_card, "Comorbidity and risk signals", font="h3", bg=risk_bg).pack(fill="x")
+    _lbl(app, risk_card, "Common co-occurring conditions: " + (", ".join(flags["comorbidity"]) or "none recorded."), bg=risk_bg, wraplength=540).pack(fill="x", pady=(2, 4))
     risk_text = flags["risk"]
-    if flags["flag"] or flags["risk_signal"]:
+    if high_risk:
         risk_text = "Association with suicidal thoughts or behavior: " + risk_text
-    _lbl(app, risk_card, risk_text, font="body_bold" if flags["flag"] else "body", fg=palette.alert if flags["flag"] else palette.ink, bg=palette.alert_bg if flags["flag"] else palette.surface, wraplength=540).pack(fill="x")
+    _lbl(app, risk_card, risk_text, font="body_bold" if high_risk else "body", fg=palette.alert if high_risk else palette.ink, bg=risk_bg, wraplength=540).pack(fill="x")
 
     context_card = tk.Frame(parent, bg=palette.surface, highlightthickness=1, highlightbackground=palette.border, padx=14, pady=12)
     context_card.pack(fill="x", pady=(0, 8))
@@ -841,5 +862,5 @@ def _render_pdf(app: Any, parent: tk.Misc, disorder: dict[str, Any]) -> None:
         highlightcolor=palette.focus,
     )
     entry.pack(side="left", padx=(6, 6))
-    _btn(app, row, "Save local page reference", lambda: app.save_disorder_pdf_page(disorder["id"], page_var.get()), key="dsm_save_pdf_page", kind="primary").pack(side="left")
+    _btn(app, row, "Save local page reference", lambda: app.save_disorder_pdf_page_click(disorder["id"], page_var.get()), key="dsm_save_pdf_page", kind="primary").pack(side="left")
     _lbl(app, card, "Saving a page reference writes only a small local index file. The PDF stays where you keep it and is never copied, uploaded or bundled.", font="small", fg=palette.muted, wraplength=540).pack(fill="x", pady=(8, 0))

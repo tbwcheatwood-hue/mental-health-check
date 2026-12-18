@@ -7,10 +7,12 @@ does not issue a diagnosis.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from .codes import (
+    VALID_MODIFIERS,
     CodeResolutionError,
     resolve_icd10,
     resolve_specifiers,
@@ -86,6 +88,7 @@ class EvaluationResult:
             "specifiers": {key: list(value) for key, value in self.specifiers.items()},
             "reason": self.reason,
             "label": self.label,
+            "code_error": self.code_error,
             "criteria": [
                 {
                     "id": item.id,
@@ -107,11 +110,26 @@ def _checked_items(answer: Any) -> set[str]:
     if answer is None:
         return set()
     if isinstance(answer, Mapping):
-        return {str(key) for key, value in answer.items() if value}
-    if isinstance(answer, (str, bytes)):
-        return {str(answer)} if answer else set()
+        return {
+            str(key)
+            for key, value in answer.items()
+            if isinstance(key, str) and key and _as_bool(value) is True
+        }
+    if isinstance(answer, (str, bytes, bytearray)):
+        if isinstance(answer, (bytes, bytearray)):
+            try:
+                text = answer.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                return set()
+        else:
+            text = answer.strip()
+        return {text} if text else set()
     if isinstance(answer, (list, tuple, set, frozenset)):
-        return {str(item) for item in answer}
+        return {
+            item.strip()
+            for item in answer
+            if isinstance(item, str) and item.strip()
+        }
     return set()
 
 
@@ -131,6 +149,35 @@ def _as_bool(value: Any) -> bool | None:
     return None
 
 
+def _settings_count(answer: Any, min_settings: int) -> tuple[bool, int]:
+    """Return (was_answered, settings_count) for a cross-setting check."""
+
+    if answer is None:
+        return False, 0
+    if isinstance(answer, bool):
+        return True, min_settings if answer else 0
+    if isinstance(answer, Mapping):
+        return True, sum(1 for value in answer.values() if _as_bool(value) is True)
+    if isinstance(answer, (list, tuple, set, frozenset)):
+        return True, len({str(item).strip() for item in answer if str(item).strip()})
+    if isinstance(answer, str):
+        pieces = [
+            piece.strip()
+            for chunk in answer.replace(";", ",").split(",")
+            for piece in [chunk]
+            if piece.strip()
+        ]
+        return True, len(set(pieces))
+    if isinstance(answer, (int, float)):
+        if not math.isfinite(float(answer)) or answer < 0:
+            return False, 0
+        count = int(answer)
+        if count != answer:
+            return False, 0
+        return True, count
+    return False, 0
+
+
 def _evaluate_criterion(
     criterion: Mapping[str, Any], answers: Mapping[str, Any], age: int | None
 ) -> CriterionStatus:
@@ -147,15 +194,76 @@ def _evaluate_criterion(
         count = len(checked)
         min_count = int(criterion.get("min_count", 1))
         adult_age = criterion.get("adult_age")
-        if (
-            adult_age is not None
-            and "min_count_adult" in criterion
+        has_adult_threshold = (
+            adult_age is not None and "min_count_adult" in criterion
+        )
+        is_adult = (
+            has_adult_threshold
             and age is not None
             and int(age) >= int(adult_age)
-        ):
+        )
+        if is_adult:
             min_count = int(criterion["min_count_adult"])
+        elif has_adult_threshold and age is None:
+            # Without an age, use the stricter threshold so unknown age can
+            # never satisfy a lower child threshold by default.
+            min_count = max(min_count, int(criterion["min_count_adult"]))
         required_any = [str(item) for item in criterion.get("required_any", [])]
         required_ok = not required_any or any(item in checked for item in required_any)
+        groups = criterion.get("groups") or []
+        if groups:
+            group_results: list[tuple[dict[str, Any], int, int]] = []
+            for group in groups:
+                if not isinstance(group, Mapping):
+                    continue
+                group_items = [str(item) for item in group.get("item_ids", []) or []]
+                group_checked = sum(1 for item in group_items if item in checked)
+                group_min = int(group.get("min_count", min_count))
+                if is_adult and "min_count_adult" in group:
+                    group_min = int(group["min_count_adult"])
+                elif (
+                    adult_age is not None
+                    and "min_count_adult" in group
+                    and age is None
+                ):
+                    group_min = max(group_min, int(group["min_count_adult"]))
+                group_results.append((dict(group), group_checked, group_min))
+            if group_results:
+                if count == 0:
+                    first_min = min(item[2] for item in group_results)
+                    return CriterionStatus(
+                        cid, label, kind, UNCHECKED,
+                        f"0/{total} checked; need {first_min} from one symptom group",
+                        met_count=0, min_count=first_min,
+                        checked_count=0, total_count=total,
+                    )
+                met_groups = [item for item in group_results if item[1] >= item[2]]
+                if met_groups and required_ok:
+                    group, group_checked, group_min = max(
+                        met_groups, key=lambda item: (item[1], -item[2])
+                    )
+                    group_label = str(group.get("label") or group.get("id") or "symptom group")
+                    return CriterionStatus(
+                        cid, label, kind, MET,
+                        f"{group_checked}/{group_min} needed in {group_label}; {count}/{total} checked overall",
+                        met_count=group_checked, min_count=group_min,
+                        checked_count=count, total_count=total,
+                    )
+                group, group_checked, group_min = max(
+                    group_results, key=lambda item: (item[1], -item[2])
+                )
+                group_label = str(group.get("label") or group.get("id") or "symptom group")
+                detail = (
+                    f"{count}/{total} checked; need {group_min} in one symptom group "
+                    f"(best: {group_checked} in {group_label})"
+                )
+                if required_any and not required_ok:
+                    detail += "; a required core item is not checked"
+                return CriterionStatus(
+                    cid, label, kind, PARTIAL, detail,
+                    met_count=group_checked, min_count=group_min,
+                    checked_count=count, total_count=total,
+                )
         if count == 0:
             return CriterionStatus(
                 cid, label, kind, UNCHECKED,
@@ -181,46 +289,97 @@ def _evaluate_criterion(
 
     if kind == "duration":
         min_months = float(criterion.get("min_months", 0))
+        min_exclusive = bool(criterion.get("min_exclusive", False))
+        adult_age = criterion.get("adult_age")
+        has_adult_duration = (
+            adult_age is not None and "min_months_adult" in criterion
+        )
+        if (
+            has_adult_duration
+            and age is not None
+            and int(age) >= int(adult_age)
+        ):
+            min_months = float(criterion["min_months_adult"])
+        elif has_adult_duration and age is None:
+            # Without an age, apply the longer duration here.
+            min_months = max(min_months, float(criterion["min_months_adult"]))
+        max_months = (
+            float(criterion["max_months"]) if "max_months" in criterion else None
+        )
+        max_inclusive = bool(criterion.get("max_inclusive", True))
         if isinstance(answer, Mapping):
             answer = answer.get("months")
+        bound_text = f"{min_months:g}"
+        if max_months is not None:
+            bound_text = f"{min_months:g} to {max_months:g}"
         if answer is None:
-            return CriterionStatus(cid, label, kind, UNCHECKED, f"needs at least {min_months:g} months")
+            return CriterionStatus(
+                cid, label, kind, UNCHECKED, f"needs {bound_text} months"
+            )
         if isinstance(answer, bool):
             if answer:
-                return CriterionStatus(cid, label, kind, MET, f"at least {min_months:g} months")
-            return CriterionStatus(cid, label, kind, PARTIAL, f"under {min_months:g} months")
+                return CriterionStatus(cid, label, kind, MET, f"{bound_text} months")
+            return CriterionStatus(cid, label, kind, NOT_MET, f"under {min_months:g} months")
         try:
             months = float(answer)
         except (TypeError, ValueError):
             return CriterionStatus(cid, label, kind, UNCHECKED, "enter a number of months")
-        if months >= min_months:
-            return CriterionStatus(cid, label, kind, MET, f"{months:g} of {min_months:g} months")
+        if not math.isfinite(months) or months < 0:
+            return CriterionStatus(
+                cid, label, kind, UNCHECKED, "enter a non-negative number of months"
+            )
+        if max_months is not None:
+            above_max = months > max_months or (
+                not max_inclusive and months >= max_months
+            )
+            if above_max:
+                limit = f"{max_months:g} months"
+                return CriterionStatus(
+                    cid, label, kind, NOT_MET,
+                    f"{months:g} months exceeds the {limit} upper limit",
+                )
+        meets_minimum = months > min_months if min_exclusive else months >= min_months
+        if meets_minimum:
+            if max_months is not None:
+                detail = f"{months:g} months (within {bound_text} months)"
+            else:
+                detail = f"{months:g} of {min_months:g} months"
+            return CriterionStatus(cid, label, kind, MET, detail)
         if months <= 0:
             return CriterionStatus(cid, label, kind, NOT_MET, f"0 of {min_months:g} months")
+        if min_exclusive and months == min_months:
+            return CriterionStatus(
+                cid, label, kind, PARTIAL,
+                f"{months:g} months; must be more than {min_months:g}",
+            )
         return CriterionStatus(cid, label, kind, PARTIAL, f"{months:g} of {min_months:g} months")
 
     if kind == "onset":
         max_age = int(criterion.get("max_age", 18))
-        if answer is None and age is None:
-            return CriterionStatus(cid, label, kind, UNCHECKED, f"needs onset by age {max_age}")
+        if answer is None:
+            return CriterionStatus(
+                cid, label, kind, UNCHECKED, f"needs onset age by {max_age}"
+            )
+        raw_onset = answer
+        if isinstance(raw_onset, bool):
+            return CriterionStatus(cid, label, kind, UNCHECKED, "enter an age")
         try:
-            onset_age = int(answer if answer is not None else age)
+            numeric_onset = float(raw_onset)
         except (TypeError, ValueError):
             return CriterionStatus(cid, label, kind, UNCHECKED, "enter an age")
+        if not math.isfinite(numeric_onset) or numeric_onset < 0:
+            return CriterionStatus(cid, label, kind, UNCHECKED, "enter a non-negative age")
+        onset_age = int(numeric_onset)
+        if numeric_onset != onset_age:
+            return CriterionStatus(cid, label, kind, UNCHECKED, "enter a whole-number age")
         if onset_age <= max_age:
             return CriterionStatus(cid, label, kind, MET, f"onset at {onset_age} (by {max_age})")
         return CriterionStatus(cid, label, kind, NOT_MET, f"onset at {onset_age} (after {max_age})")
 
     if kind == "multi_setting":
         min_settings = int(criterion.get("min_settings", 2))
-        if isinstance(answer, (list, tuple, set, frozenset)):
-            count = len({str(item) for item in answer if str(item)})
-        elif isinstance(answer, (int, float)) and not isinstance(answer, bool):
-            count = int(answer)
-        else:
-            flag = _as_bool(answer)
-            count = min_settings if flag else 0
-        if answer is None:
+        provided, count = _settings_count(answer, min_settings)
+        if not provided:
             return CriterionStatus(cid, label, kind, UNCHECKED, f"needs {min_settings} settings")
         if count >= min_settings:
             return CriterionStatus(cid, label, kind, MET, f"{count} settings")
@@ -229,6 +388,16 @@ def _evaluate_criterion(
         return CriterionStatus(cid, label, kind, PARTIAL, f"{count} of {min_settings} settings")
 
     if kind in ("impairment", "functional_impact"):
+        if "min_settings" in criterion:
+            min_settings = int(criterion.get("min_settings", 2))
+            provided, count = _settings_count(answer, min_settings)
+            if not provided:
+                return CriterionStatus(cid, label, kind, UNCHECKED, "clinical significance not yet checked")
+            if count >= min_settings:
+                return CriterionStatus(cid, label, kind, MET, f"{count} of {min_settings} settings confirmed")
+            if count <= 0:
+                return CriterionStatus(cid, label, kind, NOT_MET, f"0 of {min_settings} settings confirmed")
+            return CriterionStatus(cid, label, kind, PARTIAL, f"{count} of {min_settings} settings confirmed")
         flag = _as_bool(answer)
         if flag is None:
             return CriterionStatus(cid, label, kind, UNCHECKED, "clinical significance not yet checked")
@@ -265,18 +434,41 @@ def _evaluate_criterion(
         return CriterionStatus(cid, label, kind, MET, "no rule-out applies")
 
     if kind == "required":
+        min_age = criterion.get("min_age")
+        if min_age is not None and age is not None and age < int(min_age):
+            return CriterionStatus(
+                cid, label, kind, NOT_MET,
+                f"age {age} is below the required minimum age {int(min_age)}",
+            )
+        if (
+            isinstance(answer, (int, float))
+            and not isinstance(answer, bool)
+            and "min_count" in criterion
+        ):
+            if not math.isfinite(float(answer)) or answer < 0:
+                return CriterionStatus(cid, label, kind, UNCHECKED, "enter a non-negative count")
+            minimum = int(criterion.get("min_count", 1))
+            if answer >= minimum:
+                return CriterionStatus(cid, label, kind, MET, f"{answer:g}/{minimum} recorded")
+            if answer > 0:
+                return CriterionStatus(
+                    cid, label, kind, PARTIAL,
+                    f"{answer:g}/{minimum} needed; below the required count",
+                )
+            return CriterionStatus(cid, label, kind, NOT_MET, "criterion recorded as absent")
         flag = _as_bool(answer)
         if flag is None:
-            # Some required criteria are count-like (for example "three or more
-            # outbursts a week"). Allow a numeric or truthy answer.
-            if isinstance(answer, (int, float)) and not isinstance(answer, bool):
-                minimum = int(criterion.get("min_count", 1))
-                if answer >= minimum:
-                    return CriterionStatus(cid, label, kind, MET, "criterion recorded as present")
-                if answer > 0:
-                    return CriterionStatus(cid, label, kind, PARTIAL, "below the required count")
-                return CriterionStatus(cid, label, kind, NOT_MET, "criterion recorded as absent")
             return CriterionStatus(cid, label, kind, UNCHECKED, "criterion not yet checked")
+        if flag and min_age is not None and age is None:
+            return CriterionStatus(
+                cid, label, kind, UNCHECKED,
+                f"age needed to verify the minimum age {int(min_age)}",
+            )
+        if flag and "min_count" in criterion and int(criterion["min_count"]) > 1:
+            return CriterionStatus(
+                cid, label, kind, PARTIAL,
+                f"presence recorded; enter a count of at least {int(criterion['min_count'])}",
+            )
         if flag:
             return CriterionStatus(cid, label, kind, MET, "criterion recorded as present")
         return CriterionStatus(cid, label, kind, NOT_MET, "criterion recorded as absent")
@@ -307,14 +499,24 @@ def evaluate_disorder(
         disorder = load_schema_bundle().disorder(disorder_or_id)
     else:
         disorder = disorder_or_id
-    answers = answers or {}
+    if answers is None:
+        answers = {}
+    if not isinstance(answers, Mapping):
+        raise ValueError("Answers must be a mapping of criterion ids to values.")
 
     if age is not None:
         if isinstance(age, bool) or not isinstance(age, int) or age < 0:
             raise ValueError("Age must be a whole number of years.")
+    raw_criteria = disorder.get("criteria", []) or []
+    if not isinstance(raw_criteria, Sequence) or isinstance(
+        raw_criteria, (str, bytes, bytearray)
+    ):
+        raise ValueError("Disorder criteria must be a list of criterion objects.")
+    if any(not isinstance(criterion, Mapping) for criterion in raw_criteria):
+        raise ValueError("Each disorder criterion must be an object.")
     criteria = tuple(
         _evaluate_criterion(criterion, answers, age)
-        for criterion in disorder.get("criteria", []) or []
+        for criterion in raw_criteria
     )
     excluded_by = tuple(
         item.id for item in criteria if item.kind == "exclusion" and item.status == EXCLUDED
@@ -330,31 +532,58 @@ def evaluate_disorder(
         status = UNCHECKED
     elif all(item.status == MET for item in criteria):
         status = "meets_threshold"
-    else:
+    elif pending:
         status = PARTIAL
+    else:
+        status = NOT_MET
 
-    provisional = status in (UNCHECKED, PARTIAL) or modifier == "provisional"
+    clean_reason = reason.strip() if isinstance(reason, str) else None
+    provisional = status != EXCLUDED and (
+        status == UNCHECKED
+        or bool(pending)
+        or modifier == "provisional"
+    )
 
-    resolved_subtype: str | None
-    clean_specifiers: dict[str, tuple[str, ...]]
-    code_error: str | None = None
+    resolved_subtype: str | None = None
+    clean_specifiers: dict[str, tuple[str, ...]] = {}
+    code_errors: list[str] = []
     try:
         resolved_subtype = resolve_subtype(disorder, subtype_id)
+    except CodeResolutionError as exc:
+        code_errors.append(str(exc))
+    try:
         clean_specifiers = resolve_specifiers(disorder, specifiers)
     except CodeResolutionError as exc:
-        resolved_subtype = subtype_id if subtype_id else None
-        clean_specifiers = {}
-        code_error = str(exc)
+        code_errors.append(str(exc))
     try:
         code = resolve_icd10(
             disorder,
             subtype_id=resolved_subtype,
             modifier=modifier,
-            reason=reason,
+            reason=clean_reason,
+            specifiers=clean_specifiers,
         )
     except CodeResolutionError as exc:
-        code = resolve_icd10(disorder, subtype_id=resolved_subtype, modifier="none")
-        code_error = str(exc)
+        code_errors.append(str(exc))
+        try:
+            code = resolve_icd10(
+                disorder,
+                subtype_id=None,
+                modifier="none",
+                specifiers=clean_specifiers,
+            )
+        except CodeResolutionError:
+            base = str(disorder.get("icd10_code") or "")
+            code = {
+                "base_code": base,
+                "effective_code": base,
+                "notes": str(disorder.get("icd10_notes") or "") or (
+                    "No ICD-10-CM code is assigned to this reference entry."
+                ),
+                "modifier": "none",
+            }
+    code_error = "; ".join(dict.fromkeys(code_errors)) or None
+    safe_modifier = modifier if modifier in VALID_MODIFIERS else "none"
 
     return EvaluationResult(
         disorder_id=str(disorder.get("id")),
@@ -368,11 +597,13 @@ def evaluate_disorder(
         icd10_code=code["effective_code"],
         icd10_base_code=code["base_code"],
         icd10_notes=code["notes"],
-        modifier=modifier,
+        modifier=safe_modifier,
         subtype_id=resolved_subtype,
         specifiers=clean_specifiers,
-        reason=reason,
-        label=submission_label(disorder, status, modifier),
+        reason=clean_reason,
+        label=submission_label(
+            disorder, status, safe_modifier, reason=clean_reason
+        ),
         code_error=code_error,
     )
 
@@ -380,10 +611,25 @@ def evaluate_disorder(
 def screener_hints(
     disorder_or_id: Mapping[str, Any] | str,
     screener_id: str,
-    answers: Sequence[int],
+    answers: Sequence[int | None],
 ) -> dict[str, dict[str, Any]]:
-    """Map elevated screener answers to checklist hints, never auto-filled."""
+    """Map elevated screener answers to unverified checklist hints.
 
+    Hints are never auto-filled. Malformed answers are rejected instead of
+    being counted as endorsed.
+    """
+
+    if isinstance(answers, (str, bytes, bytearray)) or not isinstance(
+        answers, Sequence
+    ):
+        raise ValueError("Screener answers must be a sequence of whole numbers.")
+    for value in answers:
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(
+                "Screener answers must be non-negative whole numbers or None."
+            )
     disorder = (
         load_schema_bundle().disorder(disorder_or_id)
         if isinstance(disorder_or_id, str)
@@ -395,15 +641,22 @@ def screener_hints(
             continue
         items: list[str] = []
         for item_id, rule in (spec.get("items") or {}).items():
+            if not isinstance(rule, Mapping):
+                continue
             question_index = int(rule.get("question", 1)) - 1
             if 0 <= question_index < len(answers):
                 value = answers[question_index]
-                if isinstance(value, int) and value >= int(rule.get("min_value", 1)):
+                if value is not None and value >= int(rule.get("min_value", 1)):
                     items.append(item_id)
         if items:
             hints[criterion_id] = {
                 "screener": screener_id,
                 "items": items,
-                "note": "From screener — verify clinically.",
+                "unverified": True,
+                "source": "screener_carry_over",
+                "note": (
+                    "Unverified screener carry-over — verify clinically before "
+                    "using this hint."
+                ),
             }
     return hints

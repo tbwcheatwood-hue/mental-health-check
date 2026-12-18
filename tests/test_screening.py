@@ -106,6 +106,53 @@ class ScoringCombinationTests(unittest.TestCase):
         self.assertEqual(score_answers("phq2", [1, 3]), expected)
         self.assertIs(calculate_score, score_answers)
 
+    def test_max_scores_use_instrument_bounds_and_exact_threshold(self) -> None:
+        for instrument_id in ("phq2", "gad2"):
+            instrument = get_instrument(instrument_id)
+            result = score_answers(instrument_id, (3, 3))
+            self.assertEqual(result.score, instrument.max_score)
+            self.assertEqual(result.headline, f"{instrument.title}: 6/6.")
+            self.assertTrue(result.at_or_above_threshold)
+            self.assertEqual(
+                result.calculation_lines[-1],
+                "Total = 3 + 3 = 6 out of 6.",
+            )
+        for first, second, above in ((0, 0, False), (2, 0, False), (2, 1, True), (3, 0, True)):
+            with self.subTest(answers=(first, second)):
+                result = score_answers("phq2", (first, second))
+                self.assertEqual(result.at_or_above_threshold, above)
+
+    def test_mapping_keys_must_be_exact_integers_one_and_two(self) -> None:
+        bad_mappings = (
+            {0: 1, 2: 1},
+            {1: 1, 3: 1},
+            {True: 1, 2: 1},
+            {False: 1, 2: 1},
+            {1.0: 1, 2: 1},
+            {"1": 1, 2: 1},
+            {1: 1, 2: 1, 3: 1},
+        )
+        for answers in bad_mappings:
+            with self.subTest(answers=answers):
+                with self.assertRaises(InvalidAnswerError):
+                    score_answers("phq2", answers)  # type: ignore[arg-type]
+        self.assertEqual(
+            score_answers("gad2", {1: 1, 2: 2}),
+            score_answers("gad2", (1, 2)),
+        )
+
+    def test_custom_or_modified_instrument_objects_are_rejected(self) -> None:
+        from dataclasses import replace
+
+        canonical = get_instrument("phq2")
+        self.assertEqual(score_answers(replace(canonical), (1, 1)), score_answers("phq2", (1, 1)))
+        modified = replace(canonical, threshold=0)
+        with self.assertRaises(UnknownInstrumentError):
+            score_answers(modified, (0, 0))
+        custom = replace(canonical, id="custom")
+        with self.assertRaises(UnknownInstrumentError):
+            score_answers(custom, (1, 1))
+
 
 class IncompleteAndInvalidAnswerTests(unittest.TestCase):
     def test_missing_answers_raise_and_never_count_as_zero(self) -> None:
@@ -149,7 +196,7 @@ class IncompleteAndInvalidAnswerTests(unittest.TestCase):
                     score_answers("phq2", answers)  # type: ignore[arg-type]
 
     def test_unknown_instrument(self) -> None:
-        for bad in ("gad7", "PHQ9", "", None, 7, object()):
+        for bad in ("not_a_screener", "PHQ9", "", None, 7, object()):
             with self.subTest(bad=bad):
                 with self.assertRaises(UnknownInstrumentError):
                     score_answers(bad, (1, 1))  # type: ignore[arg-type]
@@ -276,6 +323,34 @@ class SessionTests(unittest.TestCase):
         with self.assertRaises(IncompleteScreenError):
             session.submit()
 
+    def test_editing_same_value_still_invalidates_cached_result(self) -> None:
+        session = Session()
+        session.start("gad2")
+        session.answer(1, 2)
+        session.answer(2, 1)
+        first = session.submit()
+        self.assertIs(session.result, first)
+        session.answer(1, 2)
+        self.assertIsNone(session.result)
+        second = session.submit()
+        self.assertEqual(second, first)
+        self.assertIsNot(second, first)
+        self.assertIs(session.result, second)
+
+    def test_retaking_after_edits_clears_answers_and_result(self) -> None:
+        session = Session()
+        session.start("phq2")
+        session.answer(1, 0)
+        session.answer(2, 3)
+        session.submit()
+        session.answer(1, 3)
+        session.answer(2, 3)
+        session.retake()
+        self.assertEqual(session.answers, {1: None, 2: None})
+        self.assertIsNone(session.result)
+        with self.assertRaises(IncompleteScreenError):
+            session.submit()
+
     def test_answers_property_returns_a_defensive_copy(self) -> None:
         session = Session()
         session.start("phq2")
@@ -365,7 +440,7 @@ class SessionTests(unittest.TestCase):
         session.start("phq2")
         session.answer(1, 1)
         with self.assertRaises(UnknownInstrumentError):
-            session.start("gad7")
+            session.start("not_a_screener")
         self.assertEqual(session.current_instrument_id, "phq2")
         self.assertEqual(session.answers, {1: 1, 2: None})
 

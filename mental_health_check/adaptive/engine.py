@@ -121,7 +121,13 @@ def load_assessment_data() -> dict[str, Any]:
     global _CACHE
     if _CACHE is None:
         target = DATA_DIR / "cross_cutting.json"
-        _CACHE = json.loads(target.read_text(encoding="utf-8"))
+        try:
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise AssessmentError("The assessment data could not be loaded.") from exc
+        if not isinstance(payload, dict):
+            raise AssessmentError("The assessment data is malformed.")
+        _CACHE = payload
     return _CACHE
 
 
@@ -180,11 +186,24 @@ def _normalize_answers(
     answers: Mapping[str, Any] | Sequence[Any],
 ) -> dict[str, Any]:
     if isinstance(answers, Mapping):
-        return {str(key): value for key, value in answers.items()}
+        valid_ids = {item_id for (_domain, item_id, _text) in items}
+        unknown = [
+            key
+            for key in answers
+            if not isinstance(key, str) or key not in valid_ids
+        ]
+        if unknown:
+            raise InvalidAssessmentAnswerError(
+                f"Unknown assessment item id: {unknown[0]!r}"
+            )
+        return {key: answers[key] for key in answers}
     if isinstance(answers, Sequence) and not isinstance(answers, (str, bytes, bytearray)):
-        if len(answers) > len(items) or len(answers) < len(items):
-            if len(answers) != len(items):
-                raise IncompleteAssessmentError("Answer every item before viewing a result.")
+        if len(answers) < len(items):
+            raise IncompleteAssessmentError("Answer every item before viewing a result.")
+        if len(answers) > len(items):
+            raise InvalidAssessmentAnswerError(
+                "Provide no more than one answer per assessment item."
+            )
         return {item_id: value for (_domain, item_id, _text), value in zip(items, answers)}
     raise InvalidAssessmentAnswerError("Answers must be a mapping or a sequence.")
 
@@ -213,14 +232,23 @@ def score_cross_cutting(answers: Mapping[str, Any] | Sequence[Any]) -> CrossCutt
     for domain in data["domains"]:
         domain_id = str(domain["id"])
         threshold = int(domain.get("threshold", default_threshold))
-        risk = bool(domain.get("risk", False))
+        domain_risk = bool(domain.get("risk", False))
         item_values = [values[str(item["id"])] for item in domain["items"]]
+        item_risk = any(
+            bool(item.get("risk")) and values[str(item["id"])] > 0
+            for item in domain["items"]
+        )
+        risk = domain_risk or item_risk
         score = sum(item_values)
         max_score = 4 * len(item_values)
-        if risk:
+        if domain_risk:
             is_elevated = any(value > 0 for value in item_values)
         else:
-            is_elevated = any(value >= threshold for value in item_values)
+            # A flagged acute-risk item goes above threshold at any nonzero
+            # value; other domains use their published item threshold.
+            is_elevated = item_risk or any(
+                value >= threshold for value in item_values
+            )
         recommended = tuple(str(item) for item in domain.get("recommended_screeners", []) or [])
         domains.append(
             DomainScore(
@@ -244,7 +272,9 @@ def score_cross_cutting(answers: Mapping[str, Any] | Sequence[Any]) -> CrossCutt
                 if screener not in screeners:
                     screeners.append(screener)
             if not recommended:
-                notes.append(str(domain.get("notice") or ""))
+                note = str(domain.get("notice") or "").strip()
+                if note and note not in notes:
+                    notes.append(note)
     return CrossCuttingResult(
         domains=tuple(domains),
         answered=len(values),
@@ -278,13 +308,20 @@ def score_whodas(answers: Mapping[str, Any] | Sequence[Any]) -> WhodasResult:
         item_id: _validate_value(normalized[item_id])
         for (_domain, item_id, _text) in items
     }
+
+    def percent(raw: int, maximum: int) -> int:
+        if maximum <= 0:
+            return 0
+        # Round half up so .5 boundaries never depend on Python's bank rounding.
+        return (raw * 100 * 2 + maximum) // (2 * maximum)
+
     domain_scores: dict[str, int] = {}
     for domain in data["domains"]:
         item_values = [values[str(item["id"])] for item in domain["items"]]
-        domain_scores[str(domain["id"])] = int(round(sum(item_values) * 100 / (4 * len(item_values))))
+        domain_scores[str(domain["id"])] = percent(sum(item_values), 4 * len(item_values))
     raw_score = sum(values.values())
     raw_max = 4 * len(items)
-    score_100 = int(round(raw_score * 100 / raw_max))
+    score_100 = percent(raw_score, raw_max)
     threshold = int(data.get("impairment_threshold", 25))
     return WhodasResult(
         domain_scores=domain_scores,
@@ -299,10 +336,12 @@ def score_whodas(answers: Mapping[str, Any] | Sequence[Any]) -> WhodasResult:
 
 
 def validate_stressors(tags: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(tags, (str, bytes, bytearray)) or not isinstance(tags, Sequence):
+        raise AssessmentError("Stressor tags must be a list of tag ids.")
     allowed = {str(item["id"]) for item in stressor_tags()}
     clean: list[str] = []
     for tag in tags:
-        if tag not in allowed:
+        if not isinstance(tag, str) or tag not in allowed:
             raise AssessmentError(f"Unknown stressor tag: {tag!r}")
         if tag not in clean:
             clean.append(tag)
@@ -312,37 +351,56 @@ def validate_stressors(tags: Sequence[str]) -> tuple[str, ...]:
 def stressor_details(tags: Sequence[str]) -> tuple[dict[str, str], ...]:
     clean = validate_stressors(tags)
     by_id = {str(item["id"]): item for item in stressor_tags()}
-    return tuple(by_id[tag] for tag in clean)
+    return tuple(dict(by_id[tag]) for tag in clean)
 
 
 def validate_cultural_context(responses: Mapping[str, str]) -> dict[str, str]:
+    if not isinstance(responses, Mapping):
+        raise AssessmentError("Cultural context responses must be a mapping.")
     allowed = {str(item["id"]) for item in cultural_prompts()}
     clean: dict[str, str] = {}
     for key, value in responses.items():
-        if key not in allowed:
+        if not isinstance(key, str) or key not in allowed:
             raise AssessmentError(f"Unknown cultural prompt: {key!r}")
+        if value is not None and not isinstance(value, str):
+            raise AssessmentError("Cultural context answers must be text.")
         text = str(value or "").strip()
         if text:
-            clean[str(key)] = text
+            clean[key] = text
     return clean
+
+
+def _reason_texts(values: Sequence[str] | str | None, field_name: str) -> tuple[str, ...]:
+    if values is None:
+        return ()
+    if isinstance(values, str):
+        candidates: Sequence[Any] = (values,)
+    elif isinstance(values, Sequence):
+        candidates = values
+    else:
+        raise AssessmentError(f"{field_name} must be text or a list of text reasons.")
+    cleaned: list[str] = []
+    for item in candidates:
+        if not isinstance(item, str):
+            raise AssessmentError(f"{field_name} entries must be text.")
+        text = item.strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    return tuple(cleaned)
 
 
 def acute_risk_signal(
     *,
     cross_cutting: CrossCuttingResult | None = None,
-    explicit_flags: Sequence[str] = (),
-    dsm_risk_ids: Sequence[str] = (),
+    explicit_flags: Sequence[str] | str | None = (),
+    dsm_risk_ids: Sequence[str] | str | None = (),
 ) -> tuple[bool, tuple[str, ...]]:
     """Collect plain-language reasons that the crisis banner must be shown."""
 
     reasons: list[str] = []
     if cross_cutting is not None and cross_cutting.acute_risk:
         reasons.append("Suicidal ideation or acute safety items were endorsed.")
-    for flag in explicit_flags:
-        if str(flag).strip():
-            reasons.append(str(flag).strip())
-    for label in dsm_risk_ids:
-        if str(label).strip():
-            reasons.append(str(label).strip())
+    reasons.extend(_reason_texts(explicit_flags, "explicit_flags"))
+    reasons.extend(_reason_texts(dsm_risk_ids, "dsm_risk_ids"))
     deduped = tuple(dict.fromkeys(reasons))
     return (bool(deduped), deduped)

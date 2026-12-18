@@ -10,7 +10,12 @@ from ..widgets.charts import draw_bar_chart
 
 def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, bg: str | None = None, **kwargs: Any) -> tk.Label:
     palette = app.palette
-    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg or palette.bg, anchor="w", justify="left", **kwargs)
+    if bg is None:
+        try:
+            bg = str(parent.cget("bg"))
+        except tk.TclError:
+            bg = palette.bg
+    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg, anchor="w", justify="left", **kwargs)
 
 
 def _btn(app: Any, parent: tk.Misc, text: str, command: Any, key: str, kind: str = "secondary") -> tk.Button:
@@ -94,9 +99,9 @@ def render(app: Any, page: tk.Frame) -> None:
 
     actions = tk.Frame(page, bg=palette.bg)
     actions.pack(fill="x", pady=(12, 0))
-    _btn(app, actions, "Export Markdown (.md)", lambda: app.export_report("md"), key="export_md", kind="primary").pack(side="left")
-    _btn(app, actions, "Export JSON (.json)", lambda: app.export_report("json"), key="export_json").pack(side="left", padx=(8, 0))
-    _btn(app, actions, "Export PDF (.pdf)", lambda: app.export_report("pdf"), key="export_pdf").pack(side="left", padx=(8, 0))
+    _btn(app, actions, "Export Markdown (.md)", lambda: app.export_report_click("md"), key="export_md", kind="primary").pack(side="left")
+    _btn(app, actions, "Export JSON (.json)", lambda: app.export_report_click("json"), key="export_json").pack(side="left", padx=(8, 0))
+    _btn(app, actions, "Export PDF (.pdf)", lambda: app.export_report_click("pdf"), key="export_pdf").pack(side="left", padx=(8, 0))
     _btn(app, actions, "Refresh preview", app.refresh_report_preview, key="refresh_preview", kind="ghost").pack(side="left", padx=(8, 0))
     status = tk.Label(page, textvariable=app.export_status_text, font=app.fonts["small_bold"], fg=palette.accent_dark, bg=palette.bg, anchor="w", justify="left")
     status.pack(fill="x", pady=(8, 0))

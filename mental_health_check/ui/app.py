@@ -7,13 +7,19 @@ in memory. Nothing here opens network connections, logs answers, or sends data.
 
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
+from types import SimpleNamespace
 from tkinter import font as tkfont
 from tkinter import ttk
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .. import adaptive, dsm, reports, storage
-from ..instruments import list_instruments
+from ..instruments import get_instrument, list_instruments
+from ..scales import active_question_numbers
 from ..screening import IncompleteScreenError, Session
 from . import layout
 from .theme import (
@@ -100,6 +106,38 @@ AMBER_BODY = "#4A3524"
 RESULT_BG = "#EDF4EF"
 RESULT_BORDER = "#C4D8CC"
 RESULT_ACCENT = "#2C6E63"
+
+
+def _apply_legacy_palette(palette: Any) -> None:
+    """Sync the legacy module-level tokens with the active theme palette."""
+
+    global BG, SURFACE, INK, MUTED, TEAL, TEAL_DARK, TEAL_HOVER
+    global SAGE, SAGE_LIGHT, SAGE_SELECTED, BORDER, BORDER_STRONG, FOCUS
+    global DISABLED_BG, DISABLED_FG, URGENT_BG, URGENT_BORDER, AMBER_DARK
+    global AMBER_BODY, RESULT_BG, RESULT_BORDER, RESULT_ACCENT
+
+    BG = palette.bg
+    SURFACE = palette.surface
+    INK = palette.ink
+    MUTED = palette.muted
+    TEAL = palette.accent
+    TEAL_DARK = palette.accent_dark
+    TEAL_HOVER = palette.accent_hover
+    SAGE = palette.accent_soft
+    SAGE_LIGHT = palette.surface_alt
+    SAGE_SELECTED = palette.accent_soft_selected
+    BORDER = palette.border
+    BORDER_STRONG = palette.border_strong
+    FOCUS = palette.focus
+    DISABLED_BG = palette.disabled_bg
+    DISABLED_FG = palette.disabled_fg
+    URGENT_BG = palette.urgent_bg
+    URGENT_BORDER = palette.urgent_border
+    AMBER_DARK = palette.urgent_title
+    AMBER_BODY = palette.urgent_body
+    RESULT_BG = palette.result_bg
+    RESULT_BORDER = palette.result_border
+    RESULT_ACCENT = palette.result_accent
 
 
 def _pick_font(root: tk.Misc, candidates: Iterable[str], fallback: str) -> str:
@@ -206,6 +244,8 @@ class App:
         self.buttons: dict[str, tk.Button] = {}
         self.question_vars: dict[int, tk.IntVar] = {}
         self.option_buttons: dict[int, list[tuple[tk.Radiobutton, Any]]] = {}
+        self.question_focus_widgets: dict[int, tk.Widget] = {}
+        self.first_question_focus_widget: tk.Widget | None = None
 
         self.result_text = tk.StringVar(master=self.root, value="")
         self.copy_preview_text = tk.StringVar(master=self.root, value="")
@@ -241,6 +281,7 @@ class App:
 
         # ---------------------------------------------------- upgraded state
         self.palette = get_palette("light")
+        _apply_legacy_palette(self.palette)
         self.theme_name = "light"
         self.font_scale_name = "normal"
         self.reduced_motion = False
@@ -248,6 +289,13 @@ class App:
         self.nav_buttons: dict[str, tk.Button] = {}
         self._sidebar_collapsed = False
         self._closing_guard = False
+        self._bg_queue: queue.Queue[Any] = queue.Queue()
+        self._bg_polling = False
+        self._bg_active = 0
+        self._bg_after_id: str | None = None
+        self._wrap_bind_id: str | None = None
+        self._state_generation = 0
+        self._palette_prev_focus: tk.Misc | None = None
 
         # Local-only storage. Ephemeral is the default and never writes.
         self.store: Any = storage.EphemeralStore()
@@ -294,6 +342,12 @@ class App:
         self.dsm_hints: dict[str, dict[str, Any]] = {}
         self.dsm_current_eval: Any = None
         self.dsm_entries_cache: list[dict[str, Any]] = []
+        self.dsm_hints_applied: set[str] = set()
+        self.dsm_item_vars: dict[tuple[str, str], tk.BooleanVar] = {}
+        self.dsm_gate_vars: dict[tuple[str, str], tk.BooleanVar] = {}
+        self.dsm_value_vars: dict[str, tk.BooleanVar] = {}
+        self.dsm_specifier_vars: dict[Any, Any] = {}
+        self.dsm_modifier_var: tk.StringVar | None = None
 
         # Safety, crisis and export state
         self.safety_plan: dict[str, str] = {}
@@ -304,6 +358,10 @@ class App:
         self.crisis_acknowledged = False
         self.crisis_banner_frame: tk.Frame | None = None
         self.last_results: dict[str, Any] = {}
+        self.prefilled_questions: set[int] = set()
+        self.screener_category = "Quick Triage"
+        self.screener_query = ""
+        self.screener_search_var: tk.StringVar | None = None
         self.focus_mode = False
         self.focus_index = 0
         self.export_status_text = tk.StringVar(master=self.root, value="")
@@ -313,6 +371,9 @@ class App:
         self.privacy_badge_text = tk.StringVar(master=self.root, value="")
         self.overview_summary_text = tk.StringVar(master=self.root, value="")
         self.palette_window: tk.Toplevel | None = None
+        self.trend_charts: dict[str, tk.Canvas] = {}
+        self.result_gauge: tk.Canvas | None = None
+        self.focus_next_button: tk.Button | None = None
 
         self._setup_fonts()
         self._setup_root()
@@ -374,7 +435,7 @@ class App:
         self.root.bind("<Control-K>", self._on_command_palette_key)
         self.root.bind("<Control-Shift-W>", self._on_panic_key)
         self.root.bind("<Control-Shift-w>", self._on_panic_key)
-        self.root.bind("<Control-Shift-w>", self._on_panic_key)
+        self.root.bind("<Key>", self._on_focus_key, add="+")
 
     def _setup_ttk(self) -> None:
         style = ttk.Style(self.root)
@@ -382,14 +443,15 @@ class App:
             style.theme_use("clam")
         except tk.TclError:
             pass
+        palette = self.palette
         style.configure(
             "Calm.Vertical.TScrollbar",
-            background=BORDER_STRONG,
-            troughcolor=BG,
-            bordercolor=BG,
-            darkcolor=BORDER_STRONG,
-            lightcolor=BORDER_STRONG,
-            arrowcolor=TEAL,
+            background=palette.border_strong,
+            troughcolor=palette.bg,
+            bordercolor=palette.bg,
+            darkcolor=palette.border_strong,
+            lightcolor=palette.border_strong,
+            arrowcolor=palette.accent,
             relief="flat",
             gripcount=0,
             arrowsize=12,
@@ -397,7 +459,26 @@ class App:
         )
         style.map(
             "Calm.Vertical.TScrollbar",
-            background=[("active", TEAL), ("pressed", TEAL_DARK)],
+            background=[("active", palette.accent), ("pressed", palette.accent_dark)],
+        )
+        style.configure(
+            "Treeview",
+            background=palette.surface,
+            fieldbackground=palette.surface,
+            foreground=palette.ink,
+            bordercolor=palette.border,
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", palette.accent_soft_selected)],
+            foreground=[("selected", palette.ink)],
+        )
+        style.configure(
+            "TCombobox",
+            fieldbackground=palette.surface,
+            background=palette.surface_alt,
+            foreground=palette.ink,
+            arrowcolor=palette.ink,
         )
 
     def _build_shell(self) -> None:
@@ -479,6 +560,7 @@ class App:
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
 
         self.main = tk.Frame(self.canvas, bg=BG)
+        self._wrap_bind_id = None
         self._canvas_window = self.canvas.create_window(
             (0, 0), window=self.main, anchor="nw"
         )
@@ -510,7 +592,7 @@ class App:
             labels.append(label)
             return label
 
-        accent = tk.Frame(panel, bg="#C98A4B", height=4, width=40)
+        accent = tk.Frame(panel, bg=self.palette.urgent_title, height=4, width=40)
         accent.pack(anchor="w", pady=(0, 10))
         accent.pack_propagate(False)
         add_label("Urgent help", font=self.fonts["urgent_title"], fg=AMBER_DARK)
@@ -588,18 +670,19 @@ class App:
         return button
 
     def _style_button(self, button: tk.Button, kind: str, enabled: bool) -> None:
+        palette = self.palette
         if not enabled:
             button.configure(
                 state="disabled",
                 cursor="arrow",
                 takefocus=False,
-                bg=DISABLED_BG,
-                fg=DISABLED_FG,
-                disabledforeground=DISABLED_FG,
-                activebackground=DISABLED_BG,
-                activeforeground=DISABLED_FG,
-                highlightbackground=DISABLED_BG,
-                highlightcolor=DISABLED_BG,
+                bg=palette.disabled_bg,
+                fg=palette.disabled_fg,
+                disabledforeground=palette.disabled_fg,
+                activebackground=palette.disabled_bg,
+                activeforeground=palette.disabled_fg,
+                highlightbackground=palette.disabled_bg,
+                highlightcolor=palette.disabled_bg,
             )
             return
         if kind == "primary":
@@ -607,36 +690,36 @@ class App:
                 state="normal",
                 cursor="hand2",
                 takefocus=True,
-                bg=TEAL,
-                fg="#FFFFFF",
-                activebackground=TEAL_HOVER,
-                activeforeground="#FFFFFF",
-                highlightbackground=TEAL,
-                highlightcolor=FOCUS,
+                bg=palette.accent,
+                fg=palette.on_accent,
+                activebackground=palette.accent_hover,
+                activeforeground=palette.on_accent,
+                highlightbackground=palette.accent,
+                highlightcolor=palette.focus,
             )
         elif kind == "ghost":
             button.configure(
                 state="normal",
                 cursor="hand2",
                 takefocus=True,
-                bg=BG,
-                fg=TEAL,
-                activebackground=SAGE_LIGHT,
-                activeforeground=TEAL_DARK,
-                highlightbackground=BG,
-                highlightcolor=FOCUS,
+                bg=palette.bg,
+                fg=palette.accent,
+                activebackground=palette.surface_alt,
+                activeforeground=palette.accent_dark,
+                highlightbackground=palette.bg,
+                highlightcolor=palette.focus,
             )
         else:
             button.configure(
                 state="normal",
                 cursor="hand2",
                 takefocus=True,
-                bg=SURFACE,
-                fg=INK,
-                activebackground=SAGE_LIGHT,
-                activeforeground=INK,
-                highlightbackground=BORDER_STRONG,
-                highlightcolor=FOCUS,
+                bg=palette.surface,
+                fg=palette.ink,
+                activebackground=palette.surface_alt,
+                activeforeground=palette.ink,
+                highlightbackground=palette.border_strong,
+                highlightcolor=palette.focus,
             )
 
     @staticmethod
@@ -681,7 +764,7 @@ class App:
                 new_width = width_fn(int(event.width))
             else:
                 new_width = int(event.width) - margin
-            new_width = max(160, new_width)
+            new_width = max(160, min(820, new_width))
             if last_width[0] == new_width:
                 return
             last_width[0] = new_width
@@ -692,6 +775,10 @@ class App:
                 pass
 
         container.bind("<Configure>", adjust, add="+")
+        try:
+            setattr(label, "_mh_wrap_bound", True)
+        except (AttributeError, tk.TclError):
+            pass
 
     def _on_main_configure(self, _event: tk.Event) -> None:
         try:
@@ -734,7 +821,7 @@ class App:
         self.root.bind_all("<Button-5>", self._on_mousewheel, add="+")
         self._wheel_bound = True
 
-    def _unbind_mousewheel(self, _event: tk.Event) -> None:
+    def _unbind_mousewheel(self, _event: tk.Event | None = None) -> None:
         if not self._wheel_bound:
             return
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
@@ -804,11 +891,16 @@ class App:
         self.buttons = {"reset": self.reset_button}
         self.question_vars = {}
         self.option_buttons = {}
+        self.question_focus_widgets = {}
+        self.first_question_focus_widget = None
+        self.screener_search_var = None
+        self.screener_search_entry = None
         self.question_hint_text.set("")
         self.source_lines = ()
         self.calculation_lines = ()
         self.result_label = None
         self.result_card = None
+        self.result_gauge = None
         self.submit_button = None
         self.back_button = None
         self.home_button = None
@@ -822,6 +914,56 @@ class App:
         self.calculation_panel = None
         self.source_panel = None
         self.copy_panel = None
+        # Drop references to widgets from the previous screen so they can be
+        # collected and cannot leak stale answers or results.
+        self.cc_submit_button = None
+        self.whodas_submit_button = None
+        self.focus_toggle_button = None
+        self.focus_next_button = None
+        self.cross_vars = {}
+        self.cross_buttons = {}
+        self.whodas_vars = {}
+        self.whodas_buttons = {}
+        self.stressor_vars = {}
+        self.cultural_vars = {}
+        self.safety_plan_entries = {}
+        self.dsm_tree = None
+        self.dsm_code_label = None
+        self.dsm_status_badge = None
+        self.dsm_header_label = None
+        self.dsm_error_label = None
+        self.dsm_status_chips = {}
+        self.dsm_criterion_chips = {}
+        self.dsm_spec_code_label = None
+        self.dsm_spec_code_notes = None
+        self.dsm_query_var = None
+        self.dsm_item_vars = {}
+        self.dsm_gate_vars = {}
+        self.dsm_value_vars = {}
+        self.dsm_specifier_vars = {}
+        self.dsm_modifier_var = None
+        self.dsm_age_filter_var = None
+        self.dsm_age_var = None
+        self.dsm_duration_var = None
+        self.dsm_reason_var = None
+        self.dsm_subtype_var = None
+        self.dsm_pdf_page_var = None
+        self.dsm_filter_vars = {}
+        self.export_preview = None
+        self.export_chart = None
+        self.export_status_label = None
+        self.trend_charts = {}
+        self.cc_chart = None
+        self.whodas_chart = None
+        self.whodas_gauge = None
+        self.workbench_left = None
+        self.workbench_right = None
+        self.workbench_body = None
+        self.settings_mode_label = None
+        self.reduced_motion_var = None
+        self.vault_pass_entry = None
+        self.safety_var = None
+        self.safety_resource_labels = []
 
         valid_screens = (
             "home", "question", "result", "screeners", "cross_cutting",
@@ -874,7 +1016,54 @@ class App:
             self.canvas.yview_moveto(0)
         except tk.TclError:
             pass
+        self._normalize_page_wraps()
         self._schedule_pending_focus()
+
+    def _normalize_page_wraps(self) -> None:
+        """Make legacy static-wraplength labels fit the current page width."""
+
+        labels: list[tk.Label] = []
+
+        def collect(widget: tk.Misc) -> None:
+            for child in widget.winfo_children():
+                if isinstance(child, tk.Label) and not isinstance(child, (tk.Button, tk.Checkbutton, tk.Radiobutton)):
+                    try:
+                        wrap = int(float(child.cget("wraplength") or 0))
+                    except (tk.TclError, ValueError):
+                        wrap = 0
+                    if wrap > 0 and not getattr(child, "_mh_wrap_bound", False):
+                        labels.append(child)
+                collect(child)
+
+        collect(self.main)
+        if not labels:
+            return
+
+        def adjust(event: tk.Event) -> None:
+            try:
+                width = max(160, min(820, int(event.width) - 110))
+            except (TypeError, ValueError):
+                return
+            for label in labels:
+                try:
+                    if label.winfo_exists():
+                        label.configure(wraplength=width)
+                except tk.TclError:
+                    pass
+
+        try:
+            if self._wrap_bind_id is not None:
+                try:
+                    self.main.unbind("<Configure>", self._wrap_bind_id)
+                except tk.TclError:
+                    pass
+                self._wrap_bind_id = None
+            self._wrap_bind_id = self.main.bind("<Configure>", adjust, add="+")
+            width = self.main.winfo_width()
+            if width > 1:
+                adjust(SimpleNamespace(width=width))
+        except tk.TclError:
+            pass
 
     def _schedule_pending_focus(self) -> None:
         key = self._pending_focus
@@ -886,12 +1075,22 @@ class App:
             if self.closed:
                 return
             target: tk.Misc | None = None
-            if key == "__first_radio__":
-                first = self.option_buttons.get(1, [])
-                if first:
-                    target = first[0][0]
-                else:
+            if key == "__first_radio__" or key.startswith("radio_"):
+                number = 1 if key == "__first_radio__" else int(key.removeprefix("radio_"))
+                if key == "__first_radio__" and self.first_question_focus_widget is not None:
+                    candidate = self.first_question_focus_widget
+                    if candidate.winfo_exists():
+                        target = candidate
+                if target is None:
+                    entries = self.option_buttons.get(number, [])
+                    if entries:
+                        target = entries[0][0]
+                    else:
+                        target = self.question_focus_widgets.get(number)
+                if target is None:
                     target = self.buttons.get("submit")
+            elif key == "screener_search":
+                target = getattr(self, "screener_search_entry", None)
             if target is None:
                 target = self.buttons.get(key) or self.buttons.get("reset")
             if target is None:
@@ -899,6 +1098,8 @@ class App:
             try:
                 if target.winfo_exists():
                     target.focus_set()
+                    if key == "screener_search" and isinstance(target, (tk.Entry, ttk.Entry)):
+                        target.icursor("end")
                     focused = target
                     self.root.after_idle(lambda w=focused: self._ensure_visible(w))
             except tk.TclError:
@@ -949,8 +1150,8 @@ class App:
             page,
             bg=SAGE_LIGHT,
             highlightthickness=1,
-            highlightbackground="#C9DACF",
-            highlightcolor="#C9DACF",
+            highlightbackground=self.palette.border,
+            highlightcolor=self.palette.border,
             padx=18,
             pady=12,
         )
@@ -982,7 +1183,10 @@ class App:
         cards.grid_columnconfigure(0, weight=1, uniform="screen_card")
         cards.grid_columnconfigure(1, weight=1, uniform="screen_card")
 
-        for index, instrument in enumerate(list_instruments()):
+        screen_cards: list[tk.Frame] = []
+        for index, instrument in enumerate(
+            (get_instrument("phq2"), get_instrument("gad2"))
+        ):
             card = tk.Frame(
                 cards,
                 bg=SURFACE,
@@ -990,6 +1194,7 @@ class App:
                 highlightbackground=BORDER,
                 highlightcolor=BORDER,
             )
+            screen_cards.append(card)
             padx = (0, 8) if index == 0 else (8, 0)
             card.grid(row=0, column=index, sticky="nsew", padx=padx)
             inner = tk.Frame(card, bg=SURFACE, padx=20, pady=18)
@@ -999,7 +1204,7 @@ class App:
 
             tag = tk.Label(
                 inner,
-                text=f"{instrument.short_name}  ·  2 QUESTIONS",
+                text=f"{instrument.short_name}  ·  {instrument.item_count} QUESTIONS",
                 font=self.fonts["overline"],
                 fg=TEAL,
                 bg=SURFACE,
@@ -1045,6 +1250,27 @@ class App:
                 pady=10,
             )
             start.grid(row=4, column=0, sticky="ew", pady=(14, 0))
+
+        def arrange_cards(event: tk.Event) -> None:
+            try:
+                narrow = int(event.width) < 560
+            except (TypeError, ValueError):
+                return
+            for position, card in enumerate(screen_cards):
+                try:
+                    if not card.winfo_exists():
+                        continue
+                    if narrow:
+                        card.grid_configure(row=position, column=0, padx=0, pady=(0, 10) if position else 0)
+                    else:
+                        card.grid_configure(row=0, column=position, padx=(0, 8) if position == 0 else (8, 0), pady=0)
+                except tk.TclError:
+                    pass
+
+        cards.bind("<Configure>", arrange_cards, add="+")
+        width = cards.winfo_width()
+        if width > 1:
+            arrange_cards(SimpleNamespace(width=width))
 
         footer = tk.Frame(page, bg=BG)
         footer.pack(fill="x", pady=(18, 0))
@@ -1119,9 +1345,25 @@ class App:
         title.pack(fill="x", pady=(6, 4))
         self._responsive_wrap(title, page, margin=66)
 
+        minutes = instrument.estimated_minutes
+        minutes_text = (
+            str(int(minutes)) if float(minutes).is_integer() else f"{minutes:g}"
+        )
+        if instrument.id in ("phq2", "gad2"):
+            meta_line = "2 questions  ·  about 1 minute  ·  answers stay in memory only"
+            section_line = "Section 1 of 1  ·  2 items  ·  about 1 minute remaining"
+        else:
+            meta_line = (
+                f"{instrument.item_count} questions  ·  about {minutes_text} min  ·  "
+                "answers stay in memory only"
+            )
+            section_line = (
+                f"Section 1 of 1  ·  {instrument.item_count} items  ·  "
+                f"about {minutes_text} min remaining"
+            )
         tk.Label(
             page,
-            text="2 questions  ·  about 1 minute  ·  answers stay in memory only",
+            text=meta_line,
             font=self.fonts["small"],
             fg=MUTED,
             bg=BG,
@@ -1130,7 +1372,7 @@ class App:
         ).pack(fill="x")
         tk.Label(
             page,
-            text="Section 1 of 1  ·  2 items  ·  about 1 minute remaining",
+            text=section_line,
             font=self.fonts["small"],
             fg=MUTED,
             bg=BG,
@@ -1153,7 +1395,10 @@ class App:
         self._responsive_wrap(stem, page, margin=66)
 
         answers = self.session.answers
-        for index, question in enumerate(instrument.questions):
+        active = active_question_numbers(instrument, answers)
+        for index, question in enumerate(
+            q for q in instrument.questions if q.number in active
+        ):
             card = tk.Frame(
                 page,
                 bg=SURFACE,
@@ -1177,69 +1422,154 @@ class App:
             )
             q_label.pack(fill="x", pady=(0, 10))
             self._responsive_wrap(q_label, page, margin=106)
+            if question.number in self.prefilled_questions:
+                tk.Label(
+                    inner,
+                    text="Pre-filled from your brief screen. You can change this answer.",
+                    font=self.fonts["small_bold"],
+                    fg=TEAL_DARK,
+                    bg=SAGE_LIGHT,
+                    anchor="w",
+                    justify="left",
+                    padx=8,
+                    pady=4,
+                ).pack(fill="x", pady=(0, 8))
+            if question.hint:
+                tk.Label(
+                    inner,
+                    text=question.hint,
+                    font=self.fonts["small"],
+                    fg=MUTED,
+                    bg=SURFACE,
+                    anchor="w",
+                    justify="left",
+                ).pack(fill="x", pady=(0, 6))
 
             current = answers.get(question.number)
             var = tk.IntVar(
                 master=self.root, value=-1 if current is None else int(current)
             )
             self.question_vars[question.number] = var
-            options_frame = tk.Frame(inner, bg=SURFACE)
-            options_frame.pack(fill="x")
-            options_frame.grid_columnconfigure(0, weight=1, uniform="option_col")
-            options_frame.grid_columnconfigure(1, weight=1, uniform="option_col")
-
-            entries: list[tuple[tk.Radiobutton, Any]] = []
-            for option_index, option in enumerate(instrument.options):
-                selected = current == option.value
-                radio = tk.Radiobutton(
-                    options_frame,
-                    text=f"{'●' if selected else '○'}  {option.label}",
-                    variable=var,
-                    value=option.value,
-                    command=lambda number=question.number, value=option.value: self.select_answer(
-                        number, value
-                    ),
-                    indicatoron=False,
-                    anchor="w",
-                    justify="left",
-                    takefocus=True,
-                    cursor="hand2",
-                    font=self.fonts["option_bold" if selected else "option"],
+            if instrument.id == "des2":
+                scale_row = tk.Frame(inner, bg=SURFACE)
+                scale_row.pack(fill="x")
+                value_text = tk.StringVar(
+                    master=self.root,
+                    value=f"{0 if current is None else int(current)}% of the time",
+                )
+                tk.Label(
+                    scale_row,
+                    textvariable=value_text,
+                    font=self.fonts["option_bold"],
                     fg=INK,
                     bg=SURFACE,
-                    activebackground=SAGE_SELECTED,
-                    activeforeground=INK,
-                    selectcolor=SAGE_SELECTED,
-                    offrelief="flat",
-                    relief="flat",
-                    overrelief="flat",
-                    borderwidth=0,
+                    width=16,
+                    anchor="w",
+                ).pack(side="right")
+                scale = tk.Scale(
+                    scale_row,
+                    from_=0,
+                    to=100,
+                    resolution=10,
+                    orient="horizontal",
+                    variable=var,
+                    showvalue=False,
+                    takefocus=True,
                     highlightthickness=2,
                     highlightbackground=BORDER,
                     highlightcolor=FOCUS,
-                    padx=12,
-                    pady=8,
+                    bg=SURFACE,
+                    fg=INK,
+                    troughcolor=SAGE,
+                    activebackground=TEAL,
+                    font=self.fonts["option"],
+                    length=420,
+                    command=lambda value, num=question.number, textvar=value_text: (
+                        textvar.set(f"{int(float(value))}% of the time"),
+                        self.select_answer(num, int(float(value))),
+                    ),
                 )
-                row, column = divmod(option_index, 2)
-                radio.grid(
-                    row=row,
-                    column=column,
-                    sticky="ew",
-                    padx=(0, 5) if column == 0 else (5, 0),
-                    pady=(0, 6) if row == 0 else 0,
-                )
-                # Tk's classic radiobutton does not move between choices with
-                # arrow keys on every platform. Bind them explicitly so the
-                # group works the same way on Linux and Android-bound logic.
-                for key, delta in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
-                    radio.bind(
-                        key,
-                        lambda _event, num=question.number, idx=option_index, step=delta: self._on_option_arrow(
-                            num, idx, step
+                scale.pack(side="left", fill="x", expand=True)
+                self.option_buttons[question.number] = []
+                self.question_focus_widgets[question.number] = scale
+                if self.first_question_focus_widget is None:
+                    self.first_question_focus_widget = scale
+            else:
+                options = instrument.question_options(question)
+                options_frame = tk.Frame(inner, bg=SURFACE)
+                options_frame.pack(fill="x")
+                options_frame.grid_columnconfigure(0, weight=1, uniform="option_col")
+                options_frame.grid_columnconfigure(1, weight=1, uniform="option_col")
+
+                entries: list[tuple[tk.Radiobutton, Any]] = []
+                for option_index, option in enumerate(options):
+                    selected = current == option.value
+                    radio = tk.Radiobutton(
+                        options_frame,
+                        text=f"{'●' if selected else '○'}  {option.label}",
+                        variable=var,
+                        value=option.value,
+                        command=lambda number=question.number, value=option.value: self.select_answer(
+                            number, value
                         ),
+                        indicatoron=False,
+                        anchor="w",
+                        justify="left",
+                        takefocus=True,
+                        cursor="hand2",
+                        font=self.fonts["option_bold" if selected else "option"],
+                        fg=INK,
+                        bg=SURFACE,
+                        activebackground=SAGE_SELECTED,
+                        activeforeground=INK,
+                        selectcolor=SAGE_SELECTED,
+                        offrelief="flat",
+                        relief="flat",
+                        overrelief="flat",
+                        borderwidth=0,
+                        highlightthickness=2,
+                        highlightbackground=BORDER,
+                        highlightcolor=FOCUS,
+                        padx=12,
+                        pady=8,
                     )
-                entries.append((radio, option))
-            self.option_buttons[question.number] = entries
+                    row, column = divmod(option_index, 2)
+                    radio.grid(
+                        row=row,
+                        column=column,
+                        sticky="ew",
+                        padx=(0, 5) if column == 0 else (5, 0),
+                        pady=(0, 6) if row < len(options) // 2 else 0,
+                    )
+                    for key, delta in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
+                        radio.bind(
+                            key,
+                            lambda _event, num=question.number, idx=option_index, step=delta: self._on_option_arrow(
+                                num, idx, step
+                            ),
+                        )
+                    if option_index < 9:
+                        def choose_digit(
+                            _event: tk.Event,
+                            num: int = question.number,
+                            choice: int = option.value,
+                            widget: tk.Radiobutton = radio,
+                        ) -> str:
+                            self.select_answer(num, choice)
+                            try:
+                                widget.focus_set()
+                            except tk.TclError:
+                                pass
+                            return "break"
+
+                        radio.bind(f"<Key-{option_index + 1}>", choose_digit)
+                        radio.bind(f"<KP_{option_index + 1}>", choose_digit)
+                    entries.append((radio, option))
+                self.option_buttons[question.number] = entries
+                if entries:
+                    self.question_focus_widgets[question.number] = entries[0][0]
+                    if self.first_question_focus_widget is None:
+                        self.first_question_focus_widget = entries[0][0]
 
         hint = tk.Label(
             page,
@@ -1370,6 +1700,71 @@ class App:
             palette=self.palette,
         )
         self.result_gauge = gauge
+        if result.severity_label:
+            tk.Label(
+                page,
+                text=f"Score range: {result.severity_label}",
+                font=self.fonts["small_bold"],
+                fg=TEAL_DARK,
+                bg=BG,
+                anchor="w",
+            ).pack(fill="x", pady=(2, 0))
+        if result.flags:
+            tk.Label(
+                page,
+                text="  ·  ".join(result.flags),
+                font=self.fonts["small"],
+                fg=MUTED,
+                bg=BG,
+                anchor="w",
+                justify="left",
+                wraplength=560,
+            ).pack(fill="x", pady=(2, 0))
+        breakdown = tuple(result.subscale_scores) + tuple(result.domain_scores)
+        if breakdown:
+            breakdown_card = tk.Frame(
+                page,
+                bg=SURFACE,
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                highlightcolor=BORDER,
+                padx=18,
+                pady=12,
+            )
+            breakdown_card.pack(fill="x", pady=(8, 0))
+            heading = "Subscales" if result.subscale_scores else "Domain scores"
+            tk.Label(
+                breakdown_card,
+                text=heading,
+                font=self.fonts["h3"],
+                fg=INK,
+                bg=SURFACE,
+                anchor="w",
+            ).pack(fill="x", pady=(0, 4))
+            for item in breakdown:
+                row = tk.Frame(breakdown_card, bg=SURFACE)
+                row.pack(fill="x", pady=1)
+                tk.Label(
+                    row,
+                    text=item.name,
+                    font=self.fonts["body_bold"],
+                    fg=INK,
+                    bg=SURFACE,
+                    anchor="w",
+                ).pack(side="left")
+                detail = f"{item.score} / {item.max_score}"
+                if item.band:
+                    detail += f"  ·  {item.band}"
+                if item.positive:
+                    detail += "  ·  at or above threshold"
+                tk.Label(
+                    row,
+                    text=detail,
+                    font=self.fonts["small"],
+                    fg=MUTED,
+                    bg=SURFACE,
+                    anchor="e",
+                ).pack(side="right")
         next_card = tk.Frame(
             page,
             bg=SURFACE,
@@ -1387,14 +1782,25 @@ class App:
             bg=SURFACE,
             anchor="w",
         ).pack(fill="x")
-        meaning = (
-            "Your answers add up to a score at or above the follow-up threshold. "
-            "This is a prompt to talk with a qualified healthcare professional."
-            if result.at_or_above_threshold
-            else "Your answers add up to a score below the follow-up threshold. "
-            "This result doesn’t rule out a problem. If symptoms persist or worry you, "
-            "talk with a qualified healthcare professional."
-        )
+        below_direction = instrument.scoring.threshold_direction == "below"
+        if result.at_or_above_threshold:
+            meaning = (
+                "Your answers fall at or below the follow-up threshold. "
+                "This is a prompt to talk with a qualified healthcare professional."
+                if below_direction
+                else "Your answers add up to a score at or above the follow-up threshold. "
+                "This is a prompt to talk with a qualified healthcare professional."
+            )
+        else:
+            meaning = (
+                "Your answers fall above the follow-up threshold. "
+                "This result doesn’t rule out a problem. If symptoms persist or worry you, "
+                "talk with a qualified healthcare professional."
+                if below_direction
+                else "Your answers add up to a score below the follow-up threshold. "
+                "This result doesn’t rule out a problem. If symptoms persist or worry you, "
+                "talk with a qualified healthcare professional."
+            )
         meaning_label = tk.Label(
             next_card,
             text=meaning,
@@ -1418,6 +1824,54 @@ class App:
             justify="left",
             wraplength=560,
         ).pack(fill="x", pady=(4, 0))
+
+        if result.escalations:
+            escalation_card = tk.Frame(
+                page,
+                bg=SAGE_LIGHT,
+                highlightthickness=1,
+                highlightbackground=BORDER,
+                highlightcolor=BORDER,
+                padx=18,
+                pady=12,
+            )
+            escalation_card.pack(fill="x", pady=(10, 0))
+            tk.Label(
+                escalation_card,
+                text="Continue to a longer screen",
+                font=self.fonts["h3"],
+                fg=INK,
+                bg=SAGE_LIGHT,
+                anchor="w",
+            ).pack(fill="x")
+            tk.Label(
+                escalation_card,
+                text=(
+                    "This brief screen is at or above its follow-up threshold. "
+                    "You can continue to a longer screen now. Overlapping answers "
+                    "are pre-filled and can be edited."
+                ),
+                font=self.fonts["small"],
+                fg=MUTED,
+                bg=SAGE_LIGHT,
+                anchor="w",
+                justify="left",
+                wraplength=540,
+            ).pack(fill="x", pady=(2, 8))
+            esc_row = tk.Frame(escalation_card, bg=SAGE_LIGHT)
+            esc_row.pack(fill="x")
+            for link in result.escalations:
+                self._make_button(
+                    esc_row,
+                    link.label,
+                    lambda chosen=link, current=result: self.start_escalation(
+                        chosen, current
+                    ),
+                    kind="primary",
+                    key=f"escalate_{link.target_id}",
+                    padx=14,
+                    pady=8,
+                ).pack(side="left", padx=(0, 8))
 
         actions = tk.Frame(page, bg=BG)
         actions.pack(fill="x", pady=(20, 0))
@@ -1479,8 +1933,8 @@ class App:
             page,
             bg=SAGE_LIGHT,
             highlightthickness=1,
-            highlightbackground="#BFD5C8",
-            highlightcolor="#BFD5C8",
+            highlightbackground=self.palette.border,
+            highlightcolor=self.palette.border,
             padx=20,
             pady=18,
         )
@@ -1593,9 +2047,15 @@ class App:
             label.pack(fill="x", pady=(0, 4))
             self._responsive_wrap(label, page, margin=110)
 
+        instrument = self.session.instrument
+        explanation_text = (
+            CALCULATION_EXPLANATION
+            if instrument is None or instrument.id in ("phq2", "gad2")
+            else instrument.threshold_explainer
+        )
         explanation = tk.Label(
             panel,
-            text=CALCULATION_EXPLANATION,
+            text=explanation_text,
             font=self.fonts["body"],
             fg=MUTED,
             bg=SURFACE,
@@ -1645,10 +2105,15 @@ class App:
             self._responsive_wrap(label, page, margin=110)
 
     # ------------------------------------------------------------- navigation
-    def start_screen(self, instrument_id: str) -> None:
+    def start_screen(
+        self,
+        instrument_id: str,
+        prefill: Mapping[int, int] | None = None,
+    ) -> None:
         if self.closed:
             return
-        self.session.start(instrument_id)
+        self.session.start(instrument_id, prefill=prefill or None)
+        self.prefilled_questions = set((prefill or {}).keys())
         self.screen = "question"
         self.focus_mode = False
         self.focus_index = 0
@@ -1658,10 +2123,25 @@ class App:
         self._pending_focus = "__first_radio__"
         self.render()
 
+    def start_escalation(self, link: Any, result: Any) -> None:
+        """Continue to a recommended full screen, carrying overlapping answers."""
+
+        if self.closed:
+            return
+        prefill: dict[int, int] = {}
+        for source_item, target_item in getattr(link, "prefill", ()):
+            index = source_item - 1
+            if 0 <= index < len(result.answers):
+                value = result.answers[index]
+                if value is not None:
+                    prefill[int(target_item)] = int(value)
+        self.start_screen(link.target_id, prefill=prefill)
+
     def show_home(self) -> None:
         if self.closed:
             return
         self.session.return_home()
+        self.prefilled_questions = set()
         self.screen = "home"
         self.focus_mode = False
         self._clear_result_panels()
@@ -1672,15 +2152,67 @@ class App:
     def reset(self) -> None:
         if self.closed:
             return
+        self._state_generation += 1
+        self._drain_background_queue()
         self.session.reset()
         self.focus_mode = False
         self.focus_index = 0
         self.safety_flag = False
+        self.cc_result = None
         self.cc_show_result = False
+        self.whodas_result = None
         self.whodas_show_result = False
+        self.cc_state = {
+            item_id: None for _d, item_id, _t in adaptive.cross_cutting_items()
+        }
+        self.whodas_state = {
+            item_id: None for _d, item_id, _t in adaptive.whodas_items()
+        }
+        self.cross_vars.clear()
+        self.cross_buttons.clear()
+        self.whodas_vars.clear()
+        self.whodas_buttons.clear()
+        self.stressor_tags = []
+        self.stressor_vars.clear()
+        self.cultural_responses = {}
+        self.cultural_vars.clear()
+        self.safety_plan = {}
+        self.safety_plan_entries.clear()
+        self.session_notes = ""
+        self.med_note = ""
+        self.screener_query = ""
+        self.screener_category = "Quick Triage"
+        self.prefilled_questions = set()
+        self.dsm_work.clear()
+        self.dsm_hints.clear()
+        self.dsm_hints_applied.clear()
+        self.dsm_selected = None
+        self.dsm_current_eval = None
+        self.dsm_tab = "criteria"
+        self.dsm_query = ""
+        self.dsm_filter_flags.clear()
+        self.dsm_age_filter = None
+        self.dsm_age_text = ""
+        if self.store.mode == "ephemeral":
+            self.store.clear()
+            self.dsm_entries_cache = []
+        self.last_results.clear()
+        if getattr(self, "report_data", None) is not None:
+            self.report_data = None
+        for name in ("vault_passphrase_var", "pdf_path_var", "session_notes_var", "med_note_var"):
+            variable = getattr(self, name, None)
+            if variable is not None:
+                try:
+                    variable.set("")
+                except tk.TclError:
+                    pass
+        # Crisis reasons stay active so Reset cannot bypass the safety banner.
         self.screen = "home"
         self._clear_result_panels()
         self.result_text.set("")
+        self.cc_hint_text.set("")
+        self.whodas_hint_text.set("")
+        self.context_status_text.set("")
         self._pending_focus = "start_phq2"
         self.render()
 
@@ -1691,6 +2223,7 @@ class App:
             self.show_home()
             return
         self.session.retake()
+        self.prefilled_questions = set()
         self.screen = "question"
         self.focus_index = 0
         self.safety_flag = False
@@ -1705,10 +2238,24 @@ class App:
         if self.screen != "question":
             raise RuntimeError("Answers can only change on a questionnaire screen.")
         self.session.answer(question_number, value)
+        self.result_text.set("")
+        instrument = self.session.instrument
+        if instrument is not None and instrument.scoring.branch is not None:
+            active = set(active_question_numbers(instrument, self.session.answers))
+            for question in instrument.questions:
+                if question.number not in active and self.session.answers.get(question.number) is not None:
+                    self.session.answer(question.number, None)
+            if not self.focus_mode:
+                self._pending_focus = f"radio_{question_number}"
+                self.render()
+                return
         var = self.question_vars.get(question_number)
         if var is not None:
             var.set(-1 if value is None else int(value))
-        self._refresh_option_visuals()
+        if self.focus_mode:
+            self._refresh_focus_visuals()
+        else:
+            self._refresh_option_visuals()
         self._update_submit_state()
 
     def _on_option_arrow(
@@ -1738,9 +2285,17 @@ class App:
             self._update_submit_state()
             return
         self.last_results[result.instrument.id] = result
+        self.dsm_hints.clear()
+        self.dsm_hints_applied.clear()
         self._record_screening_result(result)
         if self.safety_flag:
             self.trigger_crisis("An acute safety item was endorsed on the screening screen.")
+        if getattr(result, "crisis_triggers", ()):
+            item_list = ", ".join(f"item {number}" for number in result.crisis_triggers)
+            self.trigger_crisis(
+                f"A safety answer was endorsed ({item_list}) on {result.instrument.short_name}. "
+                "Use the crisis banner and safety plan now. Do not wait for a score."
+            )
         self.focus_mode = False
         self.screen = "result"
         self._clear_result_panels()
@@ -1766,17 +2321,35 @@ class App:
     def _update_submit_state(self) -> None:
         if self.screen != "question":
             return
+        instrument = self.session.instrument
+        if instrument is None:
+            return
         answers = self.session.answers
-        complete = answers.get(1) is not None and answers.get(2) is not None
+        active = active_question_numbers(instrument, answers)
+        complete = all(
+            answers.get(question.number) is not None
+            for question in instrument.questions
+            if question.number in active and question.required
+        )
         if self.submit_button is not None:
             try:
                 if self.submit_button.winfo_exists():
                     self._set_button_enabled(self.submit_button, complete)
             except tk.TclError:
                 pass
-        self.question_hint_text.set(
-            QUESTION_HINT_COMPLETE if complete else QUESTION_HINT_INCOMPLETE
-        )
+        if instrument.id in ("phq2", "gad2"):
+            self.question_hint_text.set(
+                QUESTION_HINT_COMPLETE if complete else QUESTION_HINT_INCOMPLETE
+            )
+        elif complete:
+            self.question_hint_text.set(
+                "All required questions answered. Select Show result to see your score."
+            )
+        else:
+            self.question_hint_text.set(
+                "Answer every required question to see your result. "
+                "A skipped answer is not counted as zero."
+            )
 
     # -------------------------------------------------------- result panels
     def _clear_result_panels(self) -> None:
@@ -1834,12 +2407,47 @@ class App:
             self.copy_status_text.set("Could not copy. Please try again.")
 
     # ------------------------------------------------------------------ close
+    def _close_palette_window(self) -> None:
+        window = getattr(self, "palette_window", None)
+        self.palette_window = None
+        self.palette_entry = None
+        self.palette_listbox = None
+        self.palette_query_var = None
+        self.palette_visible_items = []
+        self._palette_prev_focus = None
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.destroy()
+            except tk.TclError:
+                pass
+
     def close(self) -> None:
         if self.closed:
             return
+        self._closing_guard = True
         self._copy_preview_open = False
         self._show_calculation = False
         self._show_source = False
+        self._state_generation += 1
+        self._close_palette_window()
+        if self._bg_after_id is not None:
+            try:
+                self.root.after_cancel(self._bg_after_id)
+            except tk.TclError:
+                pass
+            self._bg_after_id = None
+        self._bg_polling = False
+        self._bg_active = 0
+        try:
+            self._unbind_mousewheel()
+        except tk.TclError:
+            pass
+        try:
+            if self.safety_var is not None:
+                self.safety_var.set(False)
+        except tk.TclError:
+            pass
         try:
             self.copy_preview_text.set("")
             self.copy_status_text.set("")
@@ -1849,6 +2457,8 @@ class App:
             # Drop every UI object that can still hold an answer or breakdown.
             self.question_vars.clear()
             self.option_buttons.clear()
+            self.question_focus_widgets.clear()
+            self.first_question_focus_widget = None
             self.source_lines = ()
             self.calculation_lines = ()
             self.result_label = None
@@ -1867,8 +2477,19 @@ class App:
             self.safety_plan_entries.clear()
             self.dsm_work.clear()
             self.dsm_hints.clear()
+            self.dsm_hints_applied.clear()
+            self.dsm_filter_vars.clear()
+            self.dsm_selected = None
+            self.dsm_current_eval = None
+            self.dsm_query = ""
+            self.dsm_filter_flags.clear()
+            self.dsm_age_filter = None
+            self.dsm_age_text = ""
+            self.dsm_entries_cache.clear()
             self.cc_result = None
             self.whodas_result = None
+            self.cc_show_result = False
+            self.whodas_show_result = False
             self.last_results.clear()
             self.cc_state = {
                 item_id: None for _d, item_id, _t in adaptive.cross_cutting_items()
@@ -1881,15 +2502,39 @@ class App:
             self.session_notes = ""
             self.med_note = ""
             self.crisis_reasons = ()
+            self.crisis_acknowledged = False
+            self.safety_flag = False
+            self.focus_mode = False
+            self.focus_index = 0
+            self.prefilled_questions = set()
+            self.screener_query = ""
+            self.screener_category = "Quick Triage"
+            self.crisis_banner_frame = None
             if self.store.mode == "ephemeral":
                 self.store.clear()
             elif hasattr(self.store, "lock"):
                 self.store.lock()
             self.safety_plan = {}
+            for name in ("vault_passphrase_var", "pdf_path_var", "session_notes_var", "med_note_var"):
+                variable = getattr(self, name, None)
+                if variable is not None:
+                    try:
+                        variable.set("")
+                    except tk.TclError:
+                        pass
+            if getattr(self, "report_data", None) is not None:
+                self.report_data = None
+            self._drain_background_queue()
             for variable in (
                 self.cc_hint_text,
                 self.whodas_hint_text,
                 self.context_status_text,
+                self.export_status_text,
+                self.vault_status_text,
+                self.pdf_status_text,
+                self.safety_status_text,
+                self.overview_summary_text,
+                self.privacy_badge_text,
             ):
                 variable.set("")
         except tk.TclError:
@@ -2045,6 +2690,12 @@ class App:
         self._update_crisis_banner()
         if self.screen == "safety":
             self.render()
+        try:
+            reset = self.buttons.get("reset")
+            if reset is not None and reset.winfo_exists():
+                self.root.after_idle(reset.focus_set)
+        except (tk.TclError, AttributeError):
+            pass
 
     def _update_crisis_banner(self) -> None:
         if self.closed or not hasattr(self, "banner_slot"):
@@ -2069,13 +2720,12 @@ class App:
         flag = bool(self.safety_var.get()) if self.safety_var is not None else False
         self.safety_flag = flag
         reason = "An acute safety item was endorsed on the screening screen."
-        reasons = [item for item in self.crisis_reasons if item != reason]
         if flag:
-            reasons.append(reason)
-        self.crisis_reasons = tuple(reasons)
-        if not self.crisis_reasons:
-            self.crisis_acknowledged = False
-        else:
+            self.trigger_crisis(reason)
+            return
+        reasons = tuple(item for item in self.crisis_reasons if item != reason)
+        self.crisis_reasons = reasons
+        if not reasons:
             self.crisis_acknowledged = False
         self._update_crisis_banner()
 
@@ -2084,6 +2734,12 @@ class App:
 
         if self.closed:
             return
+        self._state_generation += 1
+        self._close_palette_window()
+        try:
+            self._unbind_mousewheel()
+        except tk.TclError:
+            pass
         self.session.reset()
         self.last_results.clear()
         self.cc_result = None
@@ -2096,27 +2752,73 @@ class App:
         self.whodas_state = {
             item_id: None for _d, item_id, _t in adaptive.whodas_items()
         }
+        self.cross_vars.clear()
+        self.cross_buttons.clear()
+        self.whodas_vars.clear()
+        self.whodas_buttons.clear()
         self.dsm_work.clear()
         self.dsm_hints.clear()
+        self.dsm_filter_vars.clear()
         self.dsm_selected = None
+        self.dsm_current_eval = None
+        self.dsm_query = ""
+        self.dsm_filter_flags.clear()
+        self.dsm_age_filter = None
+        self.dsm_age_text = ""
+        self.dsm_tab = "criteria"
         self.dsm_entries_cache.clear()
+        self.dsm_hints_applied.clear()
+        self.pdf_index = {"pdf_path": "", "pages": {}}
         self.stressor_tags = []
+        self.stressor_vars.clear()
+        self.cultural_vars.clear()
         self.session_notes = ""
         self.med_note = ""
+        if hasattr(self, "session_notes_var"):
+            try:
+                self.session_notes_var.set("")
+            except tk.TclError:
+                pass
+        if hasattr(self, "med_note_var"):
+            try:
+                self.med_note_var.set("")
+            except tk.TclError:
+                pass
         self.cultural_responses = {}
         self.safety_plan = {}
+        self.safety_plan_entries.clear()
+        for name in ("vault_passphrase_var", "pdf_path_var", "session_notes_var", "med_note_var"):
+            variable = getattr(self, name, None)
+            if variable is not None:
+                try:
+                    variable.set("")
+                except tk.TclError:
+                    pass
+        self._drain_background_queue()
+        if self.safety_var is not None:
+            try:
+                self.safety_var.set(False)
+            except tk.TclError:
+                pass
         self.safety_flag = False
         self.crisis_reasons = ()
         self.crisis_acknowledged = False
         self.focus_mode = False
         self.focus_index = 0
+        if getattr(self, "report_data", None) is not None:
+            self.report_data = None
         if self.store.mode == "ephemeral":
             self.store.clear()
-        elif hasattr(self.store, "lock"):
-            try:
-                self.store.lock()
-            except Exception:
-                pass
+        elif hasattr(self, "lock"):
+            self.store.lock()
+        self.screener_query = ""
+        self.screener_category = "Quick Triage"
+        self.prefilled_questions = set()
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append("")
+        except tk.TclError:
+            pass
         try:
             self.result_text.set("")
             self.copy_preview_text.set("")
@@ -2127,14 +2829,15 @@ class App:
             self.context_status_text.set("")
             self.export_status_text.set("")
             self.overview_summary_text.set("")
+            self.pdf_status_text.set("")
+            self.safety_status_text.set("")
+            self.vault_status_text.set("")
         except tk.TclError:
             pass
         self.screen = "home"
         self._clear_result_panels()
         self._pending_focus = "start_phq2"
-        self._update_crisis_banner()
         self._refresh_nav_highlight()
-        self.render()
         self.render()
 
     # ------------------------------------------------------- storage helpers
@@ -2176,15 +2879,33 @@ class App:
             pass
 
     def _record_screening_result(self, result: Any) -> None:
+        def _subscale_dict(item: Any) -> dict[str, Any]:
+            return {
+                "id": item.id,
+                "name": item.name,
+                "raw_score": item.raw_score,
+                "score": item.score,
+                "max_score": item.max_score,
+                "band": item.band,
+                "positive": item.positive,
+            }
+
         record = storage.make_record(
             kind="screener",
             instrument_id=result.instrument.id,
+            screen_name=result.instrument.screen_name,
             score=result.score,
             max_score=result.instrument.max_score,
             threshold=result.instrument.threshold,
             at_or_above_threshold=result.at_or_above_threshold,
             answers=result.answers,
             item_endorsements=result.calculation_lines,
+            calculation_lines=result.calculation_lines,
+            severity_label=result.severity_label,
+            subscales=[_subscale_dict(item) for item in result.subscale_scores],
+            domains=[_subscale_dict(item) for item in result.domain_scores],
+            flags=result.flags,
+            crisis_triggers=result.crisis_triggers,
             stressors=self.stressor_tags,
             notes=self.session_notes,
             medication_or_routine_note=self.med_note,
@@ -2226,6 +2947,7 @@ class App:
         if self.closed or self.session.current_instrument_id is None:
             return
         self.focus_mode = False
+        self.focus_index = 0
         self.screen = "question"
         self._clear_result_panels()
         self._pending_focus = "__first_radio__"
@@ -2243,7 +2965,10 @@ class App:
         ]
         if rows:
             rows.sort(key=lambda item: str(item.get("timestamp") or ""))
-            return [int(value) for value in rows[-1]["answers"]]
+            return [
+                int(value) if value is not None else None
+                for value in rows[-1]["answers"]
+            ]
         return None
 
     # --------------------------------------------------- Stage 1 / functioning
@@ -2254,8 +2979,24 @@ class App:
             raise KeyError(item_id)
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
             raise ValueError("Answer must be from 0 to 4.")
+        changed = self.cc_state.get(item_id) != value
         self.cc_state[item_id] = value
+        var = self.cross_vars.get(item_id)
+        if var is not None:
+            try:
+                var.set(value)
+            except tk.TclError:
+                pass
+        if changed and self.cc_result is not None:
+            self.cc_result = None
+            self.cc_show_result = False
+            if self.screen == "cross_cutting_result":
+                self.screen = "cross_cutting"
+                self.update_cc_submit_state()
+                self.render()
+                return
         self.update_cc_submit_state()
+        self._check_cross_cutting_risk(item_id, value)
 
     def update_cc_submit_state(self) -> None:
         complete = all(value is not None for value in self.cc_state.values())
@@ -2306,6 +3047,20 @@ class App:
         self.screen = "cross_cutting_result"
         self.render()
 
+    def _check_cross_cutting_risk(self, item_id: str, value: int) -> None:
+        if value <= 0:
+            return
+        for domain in adaptive.cross_cutting_domains():
+            domain_risk = bool(domain.get("risk", False))
+            for item in domain.get("items", []) or []:
+                if str(item.get("id")) != item_id:
+                    continue
+                if domain_risk or bool(item.get("risk")):
+                    self.trigger_crisis(
+                        "Suicidal ideation or an acute safety item was endorsed on Stage 1."
+                    )
+                return
+
     def set_whodas_answer(self, item_id: str, value: int) -> None:
         if self.closed:
             return
@@ -2313,7 +3068,22 @@ class App:
             raise KeyError(item_id)
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
             raise ValueError("Answer must be from 0 to 4.")
+        changed = self.whodas_state.get(item_id) != value
         self.whodas_state[item_id] = value
+        var = self.whodas_vars.get(item_id)
+        if var is not None:
+            try:
+                var.set(value)
+            except tk.TclError:
+                pass
+        if changed and self.whodas_result is not None:
+            self.whodas_result = None
+            self.whodas_show_result = False
+            if self.screen == "whodas_result":
+                self.screen = "whodas"
+                self.update_whodas_submit_state()
+                self.render()
+                return
         self.update_whodas_submit_state()
 
     def update_whodas_submit_state(self) -> None:
@@ -2405,11 +3175,27 @@ class App:
         self.context_status_text.set(message)
 
     # ------------------------------------------------------------ focus mode
+    def _focus_questions(self) -> list[Any]:
+        """Return only the currently answerable questions for focus mode."""
+
+        instrument = self.session.instrument
+        if instrument is None:
+            return []
+        active = set(active_question_numbers(instrument, self.session.answers))
+        return [question for question in instrument.questions if question.number in active]
+
+    def _first_unanswered_focus_index(self) -> int:
+        questions = self._focus_questions()
+        for index, question in enumerate(questions):
+            if self.session.answers.get(question.number) is None:
+                return index
+        return 0
+
     def toggle_focus_mode(self) -> None:
         if self.closed or self.screen != "question":
             return
         self.focus_mode = not self.focus_mode
-        self.focus_index = min(self.focus_index, 1)
+        self.focus_index = self._first_unanswered_focus_index() if self.focus_mode else 0
         self._pending_focus = "__first_radio__"
         self.render()
 
@@ -2417,29 +3203,68 @@ class App:
         if self.closed or self.screen != "question":
             return
         self.focus_mode = bool(enabled)
+        self.focus_index = self._first_unanswered_focus_index() if self.focus_mode else 0
         self._pending_focus = "__first_radio__"
         self.render()
 
     def focus_select(self, value: int) -> None:
         if self.closed or self.screen != "question" or not self.focus_mode:
             return
-        instrument = self.session.instrument
-        if instrument is None:
+        questions = self._focus_questions()
+        if not questions:
             return
-        question = instrument.questions[self.focus_index]
+        index = max(0, min(self.focus_index, len(questions) - 1))
+        self.focus_index = index
+        question = questions[index]
         self.select_answer(question.number, value)
         self._refresh_focus_visuals()
+
+    def focus_select_index(self, option_index: int) -> bool:
+        """Select an option by its displayed position (0-based)."""
+
+        questions = self._focus_questions()
+        if not questions:
+            return False
+        index = max(0, min(self.focus_index, len(questions) - 1))
+        number = questions[index].number
+        entries = self.option_buttons.get(number, [])
+        if not 0 <= option_index < len(entries):
+            return False
+        self.focus_select(entries[option_index][1].value)
+        return True
+
+    def focus_cycle_option(self, delta: int) -> bool:
+        """Move selection within the current focus-mode question's options."""
+
+        questions = self._focus_questions()
+        if not questions:
+            return False
+        index = max(0, min(self.focus_index, len(questions) - 1))
+        number = questions[index].number
+        entries = self.option_buttons.get(number, [])
+        if not entries:
+            return False
+        current = self.session.answers.get(number)
+        current_index = next(
+            (i for i, (_radio, option) in enumerate(entries) if option.value == current),
+            0,
+        )
+        target_index = (current_index + delta) % len(entries)
+        self.focus_select(entries[target_index][1].value)
+        return True
 
     def focus_next(self) -> None:
         if self.closed or self.screen != "question" or not self.focus_mode:
             return
-        instrument = self.session.instrument
-        if instrument is None:
+        questions = self._focus_questions()
+        if not questions:
             return
-        if self.focus_index >= len(instrument.questions) - 1:
+        index = max(0, min(self.focus_index, len(questions) - 1))
+        self.focus_index = index
+        if index >= len(questions) - 1:
             self.show_result()
             return
-        current = instrument.questions[self.focus_index].number
+        current = questions[index].number
         if self.session.answers.get(current) is None:
             return
         self.focus_index += 1
@@ -2450,9 +3275,11 @@ class App:
         if self.closed or self.screen != "question" or not self.focus_mode:
             return
         if self.focus_index <= 0:
-            self.show_home()
+            # Pause to Screeners so a partly answered screen can be resumed.
+            self.pause_focus()
             return
-        self.focus_index -= 1
+        questions = self._focus_questions()
+        self.focus_index = min(self.focus_index - 1, max(0, len(questions) - 1))
         self._pending_focus = "__first_radio__"
         self.render()
 
@@ -2469,9 +3296,15 @@ class App:
             return ""
         char = str(getattr(event, "char", "") or "")
         key = str(getattr(event, "keysym", "") or "")
-        if char and char in "1234":
-            self.focus_select(int(char) - 1)
-            return "break"
+        if char and char in "0123456789":
+            option_index = 9 if char == "0" else int(char) - 1
+            if self.focus_select_index(option_index):
+                return "break"
+            return ""
+        if key in ("Up", "Down"):
+            if self.focus_cycle_option(-1 if key == "Up" else 1):
+                return "break"
+            return ""
         if key in ("Return", "KP_Enter", "Right"):
             self.focus_next()
             return "break"
@@ -2487,29 +3320,35 @@ class App:
         instrument = self.session.instrument
         if instrument is None:
             return
+        questions = self._focus_questions()
+        if not questions:
+            self.show_result()
+            return
         palette = self.palette
         page = self._make_page()
-        index = max(0, min(self.focus_index, len(instrument.questions) - 1))
+        index = max(0, min(self.focus_index, len(questions) - 1))
         self.focus_index = index
-        question = instrument.questions[index]
-        remaining = len(instrument.questions) - index
+        question = questions[index]
+        remaining = len(questions) - index
+        estimated = max(1, round(instrument.estimated_minutes * remaining / len(questions)))
         tk.Label(page, text=f"{instrument.screen_name.upper()}  ·  FOCUS MODE", font=self.fonts["overline"], fg=TEAL, bg=BG, anchor="w").pack(fill="x")
         title = tk.Label(page, text=instrument.title, font=self.fonts["page_title"], fg=INK, bg=BG, anchor="w", justify="left")
         title.pack(fill="x", pady=(6, 2))
         self._responsive_wrap(title, page, margin=66)
         tk.Label(
             page,
-            text=f"Question {index + 1} of {len(instrument.questions)}  ·  about {remaining} minute(s) remaining  ·  1-4 to select, Enter for next, Backspace for previous, Esc to pause",
+            text=f"Question {index + 1} of {len(questions)}  ·  about {estimated} min remaining  ·  1-9 or Up/Down to select, Enter for next, Backspace for previous, Esc to pause",
             font=self.fonts["small"],
             fg=MUTED,
             bg=BG,
             anchor="w",
             justify="left",
+            wraplength=620,
         ).pack(fill="x")
         progress = tk.Frame(page, bg=SAGE, height=8)
         progress.pack(fill="x", pady=(8, 12))
         filled = tk.Frame(progress, bg=TEAL, height=8)
-        filled.place(relwidth=(index + 1) / len(instrument.questions), relheight=1.0)
+        filled.place(relwidth=(index + 1) / len(questions), relheight=1.0)
 
         stem = tk.Label(page, text=instrument.question_stem, font=self.fonts["prompt"], fg=INK, bg=BG, anchor="w", justify="left", wraplength=620)
         stem.pack(fill="x", pady=(0, 8))
@@ -2522,6 +3361,18 @@ class App:
         q_label = tk.Label(inner, text=f"{question.number}. {question.text}", font=self.fonts["question"], fg=INK, bg=SURFACE, anchor="w", justify="left", wraplength=560)
         q_label.pack(fill="x", pady=(0, 12))
         self._responsive_wrap(q_label, page, margin=110)
+        if question.number in self.prefilled_questions:
+            tk.Label(
+                inner,
+                text="Pre-filled from your brief screen. You can change this answer.",
+                font=self.fonts["small_bold"],
+                fg=TEAL_DARK,
+                bg=SAGE_LIGHT,
+                anchor="w",
+                justify="left",
+                padx=8,
+                pady=4,
+            ).pack(fill="x", pady=(0, 8))
 
         current = self.session.answers.get(question.number)
         var = tk.IntVar(master=self.root, value=-1 if current is None else int(current))
@@ -2530,7 +3381,7 @@ class App:
         options_frame.pack(fill="x")
         options_frame.grid_columnconfigure(0, weight=1, uniform="option_col")
         entries: list[tuple[tk.Radiobutton, Any]] = []
-        for option_index, option in enumerate(instrument.options):
+        for option_index, option in enumerate(instrument.question_options(question)):
             selected = current == option.value
             radio = tk.Radiobutton(
                 options_frame,
@@ -2561,10 +3412,15 @@ class App:
             )
             radio.grid(row=option_index, column=0, sticky="ew", pady=(0, 6))
             radio.bind("<Key>", self._on_focus_key, add="+")
-            for key in ("1", "2", "3", "4", "Return", "KP_Enter", "Right", "BackSpace", "Left", "Escape"):
+            for key in (
+                "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+                "Up", "Down", "Return", "KP_Enter", "Right", "BackSpace", "Left", "Escape",
+            ):
                 radio.bind(f"<Key-{key}>", self._on_focus_key)
             entries.append((radio, option))
         self.option_buttons[question.number] = entries
+        if entries:
+            self.question_focus_widgets[question.number] = entries[0][0]
 
         hint = tk.Label(page, textvariable=self.question_hint_text, font=self.fonts["small_bold"], fg=MUTED, bg=BG, anchor="w", justify="left", wraplength=600)
         hint.pack(fill="x", pady=(12, 8))
@@ -2576,7 +3432,7 @@ class App:
             self._make_button(actions, "Previous", self.focus_prev, kind="secondary", key="focus_prev").pack(side="left", padx=(8, 0))
         self.submit_button = None
         self.focus_next_button = None
-        if index < len(instrument.questions) - 1:
+        if index < len(questions) - 1:
             self.focus_next_button = self._make_button(actions, "Next", self.focus_next, kind="primary", key="focus_next")
             self.focus_next_button.pack(side="right")
         else:
@@ -2588,20 +3444,22 @@ class App:
     def _refresh_focus_visuals(self) -> None:
         if not self.focus_mode or self.screen != "question":
             return
-        instrument = self.session.instrument
-        if instrument is None:
+        questions = self._focus_questions()
+        if not questions:
             return
-        entries = self.option_buttons.get(instrument.questions[self.focus_index].number, [])
-        number = instrument.questions[self.focus_index].number
+        index = max(0, min(self.focus_index, len(questions) - 1))
+        self.focus_index = index
+        number = questions[index].number
+        entries = self.option_buttons.get(number, [])
         var = self.question_vars.get(number)
         if var is None:
             return
         selected_value = var.get()
-        for radio, option in entries:
+        for option_index, (radio, option) in enumerate(entries):
             selected = selected_value == option.value
             try:
                 radio.configure(
-                    text=f"{'●' if selected else '○'}  {option.value + 1}. {option.label}",
+                    text=f"{'●' if selected else '○'}  {option_index + 1}. {option.label}",
                     font=self.fonts["option_bold" if selected else "option"],
                 )
             except tk.TclError:
@@ -2649,18 +3507,21 @@ class App:
             return
         self.dsm_selected = disorder_id
         self.dsm_tab = "criteria"
-        self._dsm_work(disorder_id)
+        work = self._dsm_work(disorder_id)
         disorder = bundle.disorder(disorder_id)
-        self.dsm_hints[disorder_id] = {}
-        for screener_id in dsm.screeners_for_disorder(disorder):
-            answers = self.latest_screener_answers(screener_id)
-            if answers:
-                hints = dsm.screener_hints(disorder, screener_id, answers)
-                if hints:
-                    self.dsm_hints[disorder_id].update(hints)
+        if disorder_id not in self.dsm_hints_applied:
+            hints: dict[str, Any] = {}
+            for screener_id in dsm.screeners_for_disorder(disorder):
+                answers = self.latest_screener_answers(screener_id)
+                if answers:
+                    found = dsm.screener_hints(disorder, screener_id, answers)
+                    if found:
+                        hints.update(found)
+            self.dsm_hints[disorder_id] = hints
         self.screen = "workbench"
         self.focus_mode = False
         self._pending_focus = None
+        self._check_dsm_risk(disorder, work.get("answers", {}))
         self.render()
 
     def set_dsm_query(self, text: str) -> None:
@@ -2668,9 +3529,18 @@ class App:
         if self.screen == "workbench":
             self.render()
 
+    def capture_dsm_query(self) -> None:
+        if getattr(self, "dsm_query_var", None) is None:
+            return
+        try:
+            self.dsm_query = str(self.dsm_query_var.get() or "").strip()
+        except tk.TclError:
+            pass
+
     def toggle_dsm_filter(self, name: str, enabled: bool) -> None:
         if name not in {chip for chip, _label in dsm_workbench.FLAG_CHIPS}:
             return
+        self.capture_dsm_query()
         if enabled:
             self.dsm_filter_flags.add(name)
         else:
@@ -2685,12 +3555,14 @@ class App:
             self.dsm_age_filter = value
         else:
             return
+        self.capture_dsm_query()
         if self.screen == "workbench":
             self.render()
 
     def set_dsm_tab(self, name: str) -> None:
         if name not in {tab for tab, _label in dsm_workbench.TABS}:
             return
+        self.capture_dsm_query()
         self.dsm_tab = name
         if self.screen == "workbench":
             self.render()
@@ -2707,6 +3579,11 @@ class App:
             if age < 0 or age > 130:
                 return
             self.dsm_age_text = str(age)
+        if getattr(self, "dsm_age_var", None) is not None:
+            try:
+                self.dsm_age_var.set(self.dsm_age_text)
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
 
     def _dsm_age_value(self) -> int | None:
@@ -2768,6 +3645,17 @@ class App:
             header_label = getattr(self, "dsm_header_label", None)
             if header_label is not None and header_label.winfo_exists():
                 header_label.configure(text=evaluation.label)
+            error_label = getattr(self, "dsm_error_label", None)
+            if error_label is not None and error_label.winfo_exists():
+                error_label.configure(text=evaluation.code_error or "")
+            spec_code = getattr(self, "dsm_spec_code_label", None)
+            if spec_code is not None and spec_code.winfo_exists():
+                spec_code.configure(
+                    text=(
+                        f"Current ICD-10-CM code: {evaluation.icd10_code or 'none'} · "
+                        f"{evaluation.icd10_notes}"
+                    )
+                )
             for criterion in evaluation.criteria:
                 chip = getattr(self, "dsm_status_chips", {}).get(criterion.id)
                 if chip is not None and chip.winfo_exists():
@@ -2798,13 +3686,27 @@ class App:
         else:
             current.discard(str(item_id))
         answers[criterion_id] = sorted(current)
+        var = self.dsm_item_vars.get((criterion_id, str(item_id)))
+        if var is not None:
+            try:
+                var.set(bool(selected))
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
+        self._check_dsm_risk()
 
     def set_dsm_value(self, criterion_id: str, value: bool) -> None:
         if not self.dsm_selected:
             return
         self._dsm_work(self.dsm_selected)["answers"][criterion_id] = bool(value)
+        var = self.dsm_value_vars.get(criterion_id)
+        if var is not None:
+            try:
+                var.set(bool(value))
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
+        self._check_dsm_risk()
 
     def set_dsm_gate(self, criterion_id: str, gate: str, value: bool, gates: list[str]) -> None:
         if not self.dsm_selected:
@@ -2816,7 +3718,14 @@ class App:
             mapping.setdefault(name, False)
         mapping[gate] = bool(value)
         answers[criterion_id] = mapping
+        var = self.dsm_gate_vars.get((criterion_id, gate))
+        if var is not None:
+            try:
+                var.set(bool(value))
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
+        self._check_dsm_risk()
 
     def set_dsm_duration(self, criterion_id: str, text: str) -> None:
         if not self.dsm_selected:
@@ -2848,6 +3757,11 @@ class App:
                 )
             except dsm.CodeResolutionError:
                 return
+        if getattr(self, "dsm_subtype_var", None) is not None:
+            try:
+                self.dsm_subtype_var.set(work["subtype"] or "")
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
 
     def set_dsm_specifier(self, group_id: str, option_id: str, selected: bool) -> None:
@@ -2875,18 +3789,45 @@ class App:
             work["specifiers"][group_id] = values
         else:
             work["specifiers"].pop(group_id, None)
+        if group.get("multiple", True):
+            var = self.dsm_specifier_vars.get((group_id, option_id))
+            if var is not None:
+                try:
+                    var.set(bool(selected))
+                except tk.TclError:
+                    pass
+        else:
+            var = self.dsm_specifier_vars.get(group_id)
+            if var is not None:
+                try:
+                    var.set(option_id if selected else "")
+                except tk.TclError:
+                    pass
         self._refresh_dsm_live()
 
     def clear_dsm_specifier_group(self, group_id: str) -> None:
         if not self.dsm_selected:
             return
         self._dsm_work(self.dsm_selected).setdefault("specifiers", {}).pop(group_id, None)
+        for key, var in list(self.dsm_specifier_vars.items()):
+            try:
+                if isinstance(key, tuple) and key[0] == group_id:
+                    var.set(False)
+                elif key == group_id:
+                    var.set("")
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
 
     def set_dsm_modifier(self, modifier: str) -> None:
         if not self.dsm_selected or modifier not in dsm.VALID_MODIFIERS:
             return
         self._dsm_work(self.dsm_selected)["modifier"] = modifier
+        if self.dsm_modifier_var is not None:
+            try:
+                self.dsm_modifier_var.set(modifier)
+            except tk.TclError:
+                pass
         self._refresh_dsm_live()
 
     def set_dsm_reason(self, text: str) -> None:
@@ -2907,29 +3848,70 @@ class App:
             current.update(str(item) for item in hint.get("items", []))
             answers[criterion_id] = sorted(current)
         self.dsm_hints.pop(self.dsm_selected, None)
+        self.dsm_hints_applied.add(self.dsm_selected)
+        self._check_dsm_risk()
         if self.screen == "workbench":
             self.render()
+
+    @staticmethod
+    def _answer_has_endorsement(value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, Mapping):
+            return any(App._answer_has_endorsement(item) for item in value.values())
+        if isinstance(value, (list, tuple, set)):
+            return len(value) > 0
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value > 0
+        return bool(value)
 
     def _endorsed_risk_reasons(self, disorder: dict[str, Any], answers: dict[str, Any]) -> list[str]:
         reasons: list[str] = []
         if disorder.get("id") in ("t_self_harm", "r_suicidal_ideation"):
             first = next(iter(disorder.get("criteria", [])), None)
-            if first and answers.get(str(first.get("id"))) is True:
+            if first and self._answer_has_endorsement(answers.get(str(first.get("id")))):
                 reasons.append(f"A self-harm or suicide-related entry was endorsed: {disorder['name']}.")
-        tokens = ("suicid", "self-harm", "self harm", "harming myself", "thoughts of death", "ending my life")
+        tokens = (
+            "suicid", "self-harm", "self harm", "harming myself", "harm myself",
+            "thoughts of death", "ending my life", "kill myself", "better off dead",
+            "not want to be alive", "wish i were dead",
+        )
         for criterion in disorder.get("criteria", []) or []:
-            if criterion.get("kind") != "symptom_count":
-                continue
-            checked = set(answers.get(str(criterion.get("id"))) or [])
-            for item in criterion.get("items", []) or []:
-                text = str(item.get("text") or "").lower()
-                if str(item.get("id")) in checked and any(token in text for token in tokens):
-                    reasons.append(f"A self-harm or acute safety item was endorsed in {disorder['name']}.")
-                    break
+            kind = criterion.get("kind")
+            cid = str(criterion.get("id"))
+            if kind == "symptom_count":
+                checked = set(answers.get(cid) or [])
+                for item in criterion.get("items", []) or []:
+                    text = str(item.get("text") or "").lower()
+                    if str(item.get("id")) in checked and any(token in text for token in tokens):
+                        reasons.append(f"A self-harm or acute safety item was endorsed in {disorder['name']}.")
+                        break
+            elif kind in ("required", "gate", "exclusion") and isinstance(answers.get(cid), Mapping):
+                gate_map = answers.get(cid)
+                if isinstance(gate_map, Mapping) and any(
+                    self._answer_has_endorsement(item) for item in gate_map.values()
+                ):
+                    if "suicid" in str(criterion.get("label") or "").lower() or "self-harm" in str(criterion.get("label") or "").lower():
+                        reasons.append(f"A self-harm or acute safety gate was endorsed in {disorder['name']}.")
+            elif kind == "required" and not reasons and self._answer_has_endorsement(answers.get(cid)):
+                if disorder.get("risk_signal") or any(token in str(criterion.get("text") or "").lower() for token in tokens):
+                    reasons.append(f"An acute safety entry was marked in {disorder['name']}.")
         if disorder.get("risk_signal") and not reasons:
-            if any(bool(value) for value in answers.values()):
+            if any(self._answer_has_endorsement(value) for value in answers.values()):
                 reasons.append(f"An acute safety entry was marked in {disorder['name']}.")
         return reasons
+
+    def _check_dsm_risk(self, disorder: dict[str, Any] | None = None, answers: Any = None) -> None:
+        if self.closed or not self.dsm_selected:
+            return
+        if disorder is None or answers is None:
+            try:
+                disorder = dsm.load_schema_bundle().disorder(self.dsm_selected)
+            except (dsm.SchemaError, KeyError):
+                return
+            answers = self._dsm_work(self.dsm_selected).get("answers", {})
+        for reason in self._endorsed_risk_reasons(disorder, answers or {}):
+            self.trigger_crisis(reason)
 
     def add_dsm_to_summary(self) -> None:
         if self.closed or not self.dsm_selected:
@@ -3001,7 +3983,7 @@ class App:
         import os
 
         raw = os.environ.get("MHC_PDF_INDEX_PATH")
-        return raw if raw else None
+        return Path(raw) if raw else None
 
     def save_pdf_link_from_entry(self) -> None:
         if self.closed:
@@ -3067,18 +4049,13 @@ class App:
     # ------------------------------------------------------------ trends/export
     def build_report(self) -> dict[str, Any]:
         records = self.all_records()
+        instrument_titles = {item.id: item.title for item in list_instruments()}
         screeners: list[dict[str, Any]] = []
         for record in records:
             if record.get("kind") != "screener":
                 continue
             instrument_id = record.get("instrument_id")
-            try:
-                name = list_instruments()[0].title if False else next(
-                    (item.title for item in list_instruments() if item.id == instrument_id),
-                    str(instrument_id),
-                )
-            except Exception:
-                name = str(instrument_id)
+            name = instrument_titles.get(str(instrument_id), str(instrument_id))
             screeners.append(
                 {
                     "instrument_id": instrument_id,
@@ -3090,7 +4067,13 @@ class App:
                     "at_or_above_threshold": record.get("at_or_above_threshold"),
                     "answers": record.get("answers"),
                     "item_endorsements": record.get("item_endorsements") or [],
-                    "calculation_lines": record.get("item_endorsements") or [],
+                    "calculation_lines": record.get("calculation_lines") or record.get("item_endorsements") or [],
+                    "severity_label": record.get("severity_label") or "",
+                    "subscales": record.get("subscales") or [],
+                    "domains": record.get("domains") or [],
+                    "flags": record.get("flags") or [],
+                    "crisis_triggers": record.get("crisis_triggers") or [],
+                    "screen_name": record.get("screen_name") or "",
                 }
             )
         cross = None
@@ -3154,33 +4137,151 @@ class App:
         )
         return target
 
+    def _choose_export_path(self, fmt: str) -> Any:
+        normalized = fmt.lower().lstrip(".")
+        try:
+            from tkinter import filedialog
+
+            extension = {"md": ".md", "markdown": ".md", "json": ".json", "pdf": ".pdf"}.get(normalized)
+            if extension is None:
+                self.export_status_text.set(f"Unsupported export format: {fmt!r}")
+                return None
+            chosen = filedialog.asksaveasfilename(
+                parent=self.root,
+                title="Export clinician prep summary",
+                defaultextension=extension,
+                initialfile=f"mental-health-check-summary{extension}",
+                filetypes=[("Summary", f"*{extension}")],
+            )
+        except tk.TclError:
+            self.export_status_text.set("Could not open the save dialog.")
+            return None
+        if not chosen:
+            self.export_status_text.set("Export canceled. No file was written.")
+            return None
+        return chosen
+
     def export_report(self, fmt: str, path: Any = None) -> Any:
         if self.closed:
             return None
         normalized = fmt.lower().lstrip(".")
         if path is None:
-            try:
-                from tkinter import filedialog
-
-                extension = {"md": ".md", "markdown": ".md", "json": ".json", "pdf": ".pdf"}.get(normalized)
-                if extension is None:
-                    self.export_status_text.set(f"Unsupported export format: {fmt!r}")
-                    return None
-                chosen = filedialog.asksaveasfilename(
-                    parent=self.root,
-                    title="Export clinician prep summary",
-                    defaultextension=extension,
-                    initialfile=f"mental-health-check-summary{extension}",
-                    filetypes=[("Summary", f"*{extension}")],
-                )
-            except tk.TclError:
-                self.export_status_text.set("Could not open the save dialog.")
+            path = self._choose_export_path(normalized)
+            if path is None:
                 return None
-            if not chosen:
-                self.export_status_text.set("Export canceled. No file was written.")
-                return None
-            path = chosen
         return self.export_report_to(normalized, path)
+
+    def export_report_click(self, fmt: str) -> None:
+        """UI export action: keep report writing off the Tk main thread."""
+
+        if self.closed:
+            return
+        normalized = fmt.lower().lstrip(".")
+        path = self._choose_export_path(normalized)
+        if path is None:
+            return
+        data = self.build_report()
+        self.export_status_text.set("Exporting summary…")
+        busy = self.buttons.get(f"export_{'md' if normalized == 'markdown' else normalized}")
+
+        def work() -> Any:
+            return reports.write_report(path, normalized, data)
+
+        def done(target: Any) -> None:
+            self.report_data = data
+            self.export_status_text.set(
+                f"Saved {normalized.upper()} summary to {target}. This file is outside the app's memory; store it carefully."
+            )
+
+        def error(exc: Exception) -> None:
+            self.export_status_text.set(str(exc))
+
+        self._run_background(work, done, error, busy_button=busy)
+
+    # --------------------------------------------------- background work
+    def _drain_background_queue(self) -> None:
+        while True:
+            try:
+                self._bg_queue.get_nowait()
+            except queue.Empty:
+                return
+            self._bg_active = max(0, self._bg_active - 1)
+
+    def _schedule_background_poll(self) -> None:
+        if self.closed or self._bg_polling:
+            return
+        self._bg_polling = True
+        try:
+            self._bg_after_id = self.root.after(25, self._poll_background)
+        except tk.TclError:
+            self._bg_polling = False
+            self._bg_after_id = None
+
+    def _run_background(
+        self,
+        work: Callable[[], Any],
+        on_success: Callable[[Any], None] | None = None,
+        on_error: Callable[[Exception], None] | None = None,
+        *,
+        busy_button: tk.Button | None = None,
+    ) -> None:
+        """Run local I/O in a worker thread and deliver results on Tk's thread."""
+
+        if self.closed:
+            return
+        generation = self._state_generation
+        if busy_button is not None:
+            try:
+                if busy_button.winfo_exists():
+                    self._set_button_enabled(busy_button, False)
+            except tk.TclError:
+                pass
+        self._bg_active += 1
+
+        def runner() -> None:
+            try:
+                result = work()
+                if not self.closed and not getattr(self, "_closing_guard", False):
+                    self._bg_queue.put((generation, True, result, on_success, on_error, busy_button))
+            except Exception as exc:  # noqa: BLE001 - report local I/O failure in UI
+                if not self.closed and not getattr(self, "_closing_guard", False):
+                    self._bg_queue.put((generation, False, exc, on_success, on_error, busy_button))
+
+        threading.Thread(target=runner, daemon=True).start()
+        self._schedule_background_poll()
+
+    def _poll_background(self) -> None:
+        self._bg_after_id = None
+        if self.closed:
+            self._bg_polling = False
+            return
+        try:
+            while True:
+                generation, ok, value, on_success, on_error, button = self._bg_queue.get_nowait()
+                self._bg_active = max(0, self._bg_active - 1)
+                if button is not None:
+                    try:
+                        if button.winfo_exists():
+                            self._set_button_enabled(button, True)
+                    except tk.TclError:
+                        pass
+                if generation != self._state_generation:
+                    continue
+                try:
+                    if ok:
+                        if on_success is not None:
+                            on_success(value)
+                    elif on_error is not None:
+                        on_error(value)
+                except tk.TclError:
+                    pass
+        except queue.Empty:
+            pass
+        if self.closed or self._bg_active <= 0:
+            self._bg_polling = False
+            return
+        self._bg_polling = False
+        self._schedule_background_poll()
 
     # ---------------------------------------------------------- safety plan
     def safety_plan_current(self) -> dict[str, str]:
@@ -3225,35 +4326,297 @@ class App:
                 pass
         self.safety_status_text.set("Fields cleared. Press Save safety plan to store an empty plan.")
 
+    # --------------------------------------------------- async UI actions
+    def save_context_click(self) -> None:
+        if self.closed:
+            return
+        if self.store.mode != "vault" or not self.store.unlocked:
+            self.save_context()
+            return
+        tags = [tag for tag, var in self.stressor_vars.items() if bool(var.get())]
+        try:
+            self.stressor_tags = list(adaptive.validate_stressors(tags))
+        except adaptive.AssessmentError as exc:
+            self.context_status_text.set(str(exc))
+            return
+        self.session_notes = self.session_notes_var.get().strip() if hasattr(self, "session_notes_var") else self.session_notes
+        self.med_note = self.med_note_var.get().strip() if hasattr(self, "med_note_var") else self.med_note
+        store = self.store
+        note = (self.session_notes + "\n" + self.med_note).strip()
+
+        def work() -> None:
+            store.set_notes(note)
+
+        def done(_: Any) -> None:
+            self.context_status_text.set("Context saved to the local encrypted vault with this session's notes.")
+
+        def error(exc: Exception) -> None:
+            self.context_status_text.set(str(exc))
+
+        self.context_status_text.set("Saving context to the local encrypted vault…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("save_context"))
+
+    def save_cultural_click(self) -> None:
+        if self.closed:
+            return
+        if self.store.mode != "vault" or not self.store.unlocked:
+            self.save_cultural()
+            return
+        responses = {
+            key: var.get().strip()
+            for key, var in self.cultural_vars.items()
+            if var.get().strip()
+        }
+        try:
+            self.cultural_responses = adaptive.validate_cultural_context(responses)
+        except adaptive.AssessmentError as exc:
+            self.context_status_text.set(str(exc))
+            return
+        context = dict(self.cultural_responses)
+        store = self.store
+
+        def work() -> None:
+            store.set_cultural_context(context)
+
+        def done(_: Any) -> None:
+            self.context_status_text.set("Cultural context saved to the local encrypted vault.")
+
+        def error(exc: Exception) -> None:
+            self.context_status_text.set(str(exc))
+
+        self.context_status_text.set("Saving cultural context to the local encrypted vault…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("save_cultural"))
+
+    def create_vault_click(self) -> None:
+        if self.closed:
+            return
+        passphrase = self.vault_passphrase_var.get() if hasattr(self, "vault_passphrase_var") else ""
+        path = self.vault_path
+
+        def work() -> storage.Vault:
+            vault = storage.Vault(path)
+            vault.create(passphrase)
+            return vault
+
+        def done(vault: storage.Vault) -> None:
+            self.vault = vault
+            self.store = vault
+            self.dsm_entries_cache = []
+            self.vault_status_text.set(
+                f"Encrypted vault created at {self.vault_path}. It is unlocked for this session. Keep your passphrase safe; it cannot be recovered."
+            )
+            if hasattr(self, "vault_passphrase_var"):
+                try:
+                    self.vault_passphrase_var.set("")
+                except tk.TclError:
+                    pass
+            self._sync_status_messages()
+            if self.screen == "settings":
+                self.render()
+
+        def error(exc: Exception) -> None:
+            self.vault_status_text.set(str(exc))
+
+        self.vault_status_text.set("Creating local encrypted vault…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("vault_create"))
+
+    def unlock_vault_click(self) -> None:
+        if self.closed:
+            return
+        passphrase = self.vault_passphrase_var.get() if hasattr(self, "vault_passphrase_var") else ""
+        path = self.vault_path
+        candidate = self.vault
+
+        def work() -> storage.Vault:
+            vault = candidate or storage.Vault(path)
+            vault.unlock(passphrase)
+            return vault
+
+        def done(vault: storage.Vault) -> None:
+            self._apply_unlocked_vault(vault)
+            if hasattr(self, "vault_passphrase_var"):
+                try:
+                    self.vault_passphrase_var.set("")
+                except tk.TclError:
+                    pass
+
+        def error(exc: Exception) -> None:
+            self.vault_status_text.set(str(exc))
+
+        self.vault_status_text.set("Unlocking local encrypted vault…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("vault_unlock"))
+
+    def save_pdf_link_click(self) -> None:
+        if self.closed:
+            return
+        path_text = self.pdf_path_var.get().strip() if hasattr(self, "pdf_path_var") else ""
+        pages = dict(self.pdf_index.get("pages") or {})
+        override = self._pdf_index_override()
+
+        def work() -> tuple[Any, Any]:
+            resolved = dsm.validate_pdf_path(path_text)
+            target = dsm.save_pdf_index(str(resolved), pages, path=override)
+            return resolved, target
+
+        def done(result: tuple[Any, Any]) -> None:
+            resolved, target = result
+            self.pdf_index = {"pdf_path": str(resolved), "pages": pages}
+            if hasattr(self, "pdf_path_var"):
+                self.pdf_path_var.set(str(resolved))
+            self.pdf_status_text.set(
+                f"Local PDF link saved to {target}. The PDF was not copied, uploaded or bundled."
+            )
+            if self.screen == "settings":
+                self.render()
+
+        def error(exc: Exception) -> None:
+            self.pdf_status_text.set(str(exc))
+
+        self.pdf_status_text.set("Saving local PDF link…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("pdf_link"))
+
+    def clear_pdf_link_click(self) -> None:
+        if self.closed:
+            return
+        override = self._pdf_index_override()
+
+        def work() -> Any:
+            return dsm.save_pdf_index("", {}, path=override)
+
+        def done(target: Any) -> None:
+            self.pdf_index = {"pdf_path": "", "pages": {}}
+            if hasattr(self, "pdf_path_var"):
+                self.pdf_path_var.set("")
+            self.pdf_status_text.set(f"Local PDF link cleared in {target}. No PDF file was touched.")
+            if self.screen == "settings":
+                self.render()
+
+        def error(exc: Exception) -> None:
+            self.pdf_status_text.set(str(exc))
+
+        self.pdf_status_text.set("Clearing local PDF link…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("pdf_clear"))
+
+    def save_disorder_pdf_page_click(self, disorder_id: str, text: str) -> None:
+        if self.closed:
+            return
+        raw = str(text or "").strip()
+        try:
+            page = int(raw)
+        except ValueError:
+            self.pdf_status_text.set("Enter a whole page number of 1 or more.")
+            self.render()
+            return
+        if page < 1:
+            self.pdf_status_text.set("Enter a whole page number of 1 or more.")
+            self.render()
+            return
+        pdf_path = str(self.pdf_index.get("pdf_path") or "")
+        pages = dict(self.pdf_index.get("pages") or {})
+        pages[disorder_id] = page
+        override = self._pdf_index_override()
+
+        def work() -> Any:
+            return dsm.save_pdf_index(pdf_path, pages, path=override)
+
+        def done(target: Any) -> None:
+            self.pdf_index = {"pdf_path": pdf_path, "pages": pages}
+            self.pdf_status_text.set(
+                f"Saved page {page} for {disorder_id} in the local index ({target})."
+            )
+            if self.screen == "workbench":
+                self.render()
+
+        def error(exc: Exception) -> None:
+            self.pdf_status_text.set(str(exc))
+            if self.screen == "workbench":
+                self.render()
+
+        self.pdf_status_text.set("Saving local page reference…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("dsm_save_pdf_page"))
+
+    def save_safety_plan_click(self) -> None:
+        if self.closed:
+            return
+        if self.store.mode != "vault" or not self.store.unlocked:
+            self.save_safety_plan()
+            return
+        plan: dict[str, str] = {}
+        for field_id, widget in self.safety_plan_entries.items():
+            try:
+                value = widget.get("1.0", "end").strip()
+            except tk.TclError:
+                value = ""
+            if value:
+                plan[field_id] = value
+        self.safety_plan = dict(plan)
+        store = self.store
+
+        def work() -> None:
+            store.set_safety_plan(plan)
+
+        def done(_: Any) -> None:
+            self.safety_status_text.set("Safety plan saved to the local encrypted vault.")
+
+        def error(exc: Exception) -> None:
+            self.safety_status_text.set(str(exc))
+
+        self.safety_status_text.set("Saving safety plan to the local encrypted vault…")
+        self._run_background(work, done, error, busy_button=self.buttons.get("save_safety_plan"))
+
     # ------------------------------------------------------------ theme/vault
+    def _rebuild_shell(self) -> None:
+        """Rebuild the persistent shell so theme and font changes apply everywhere."""
+
+        if self.closed:
+            return
+        self._close_palette_window()
+        try:
+            self._unbind_mousewheel()
+        except tk.TclError:
+            pass
+        self._pending_focus = None
+        try:
+            if self.shell.winfo_exists():
+                self.shell.destroy()
+        except tk.TclError:
+            return
+        self.extra_buttons.clear()
+        self.nav_buttons.clear()
+        self.buttons = {}
+        self._sidebar_collapsed = False
+        try:
+            self.root.configure(bg=self.palette.bg)
+        except tk.TclError:
+            pass
+        self._setup_ttk()
+        self._build_shell()
+        self.render()
+
+    def _apply_appearance(
+        self,
+        theme_name: str,
+        font_scale: str,
+        *,
+        persist: bool = True,
+    ) -> bool:
+        new_palette = get_palette(theme_name)
+        if new_palette.name != theme_name or font_scale not in FONT_SCALES:
+            return False
+        self.palette = new_palette
+        self.theme_name = theme_name
+        self.font_scale_name = font_scale
+        _apply_legacy_palette(new_palette)
+        self._setup_fonts()
+        self._rebuild_shell()
+        if persist:
+            self._save_session_preferences()
+        return True
+
     def apply_theme(self, name: str) -> None:
         if self.closed:
             return
-        new_palette = get_palette(name)
-        if new_palette.name != name:
-            return
-        old = self.palette
-        self.palette = new_palette
-        self.theme_name = name
-        mapping: dict[str, str] = {}
-        for field in (
-            "bg", "surface", "surface_alt", "ink", "muted", "accent",
-            "accent_dark", "accent_hover", "accent_soft", "accent_soft_light",
-            "accent_soft_selected", "border", "border_strong", "focus",
-            "disabled_bg", "disabled_fg", "urgent_bg", "urgent_border",
-            "urgent_title", "urgent_body", "result_bg", "result_border",
-            "result_accent", "chip_bg", "alert_bg", "alert_border",
-        ):
-            old_value = getattr(old, field)
-            if old_value != getattr(new_palette, field):
-                mapping[old_value.lower()] = getattr(new_palette, field)
-        self._retint_widget(self.shell, mapping)
-        try:
-            self.root.configure(bg=new_palette.bg)
-        except tk.TclError:
-            pass
-        self.render()
-        self._save_session_preferences()
+        self._apply_appearance(name, self.font_scale_name, persist=True)
 
     def _retint_widget(self, widget: tk.Misc, mapping: dict[str, str]) -> None:
         for option in ("bg", "fg", "activebackground", "activeforeground", "highlightbackground", "highlightcolor"):
@@ -3273,10 +4636,7 @@ class App:
     def apply_font_scale(self, name: str) -> None:
         if self.closed or name not in FONT_SCALES:
             return
-        self.font_scale_name = name
-        self._setup_fonts()
-        self.render()
-        self._save_session_preferences()
+        self._apply_appearance(self.theme_name, name, persist=True)
 
     def set_reduced_motion(self, value: bool) -> None:
         self.reduced_motion = bool(value)
@@ -3310,19 +4670,15 @@ class App:
         if self.closed:
             return
         if self.store.mode == "vault":
-            try:
-                self.store.lock()
-            except Exception:
-                pass
+            self.store.lock()
+            self._clear_vault_caches()
         self.store = storage.EphemeralStore()
         self.vault = None
-        self.dsm_entries_cache = self.all_dsm_entries()
         self.vault_status_text.set(
             "Switched to Ephemeral Session Mode. Zero disk writes from now on. The previous vault file, if any, was left untouched."
         )
         self._sync_status_messages()
-        if self.screen == "settings":
-            self.render()
+        self.render()
 
     def create_vault(self, passphrase: str) -> bool:
         if self.closed:
@@ -3340,8 +4696,7 @@ class App:
             f"Encrypted vault created at {self.vault_path}. It is unlocked for this session. Keep your passphrase safe; it cannot be recovered."
         )
         self._sync_status_messages()
-        if self.screen == "settings":
-            self.render()
+        self.render()
         return True
 
     def create_vault_from_entry(self) -> None:
@@ -3352,6 +4707,54 @@ class App:
             except tk.TclError:
                 pass
 
+    def _clear_vault_caches(self) -> None:
+        self.dsm_entries_cache = []
+        self.safety_plan = {}
+        self.cultural_responses = {}
+        self.session_notes = ""
+        self.med_note = ""
+        self.safety_plan_entries.clear()
+        for name in ("session_notes_var", "med_note_var", "vault_passphrase_var"):
+            variable = getattr(self, name, None)
+            if variable is not None:
+                try:
+                    variable.set("")
+                except tk.TclError:
+                    pass
+        if getattr(self, "report_data", None) is not None:
+            self.report_data = None
+
+    def _apply_unlocked_vault(self, vault: storage.Vault) -> None:
+        self.vault = vault
+        self.store = vault
+        self.dsm_entries_cache = vault.dsm_entries()
+        self.safety_plan = vault.safety_plan()
+        self.cultural_responses = {str(k): str(v) for k, v in vault.cultural_context().items()}
+        self.session_notes = vault.notes()
+        self.med_note = ""
+        if hasattr(self, "vault_passphrase_var"):
+            try:
+                self.vault_passphrase_var.set("")
+            except tk.TclError:
+                pass
+        settings = vault.settings()
+        if isinstance(settings.get("reduced_motion"), bool):
+            self.reduced_motion = settings["reduced_motion"]
+        theme_name = str(settings.get("theme") or self.theme_name)
+        font_scale = str(settings.get("font_scale") or self.font_scale_name)
+        appearance_changed = False
+        if theme_name in ("light", "dark", "high_contrast") and font_scale in FONT_SCALES:
+            if theme_name != self.theme_name or font_scale != self.font_scale_name:
+                appearance_changed = self._apply_appearance(
+                    theme_name, font_scale, persist=False
+                )
+        self.vault_status_text.set(
+            f"Encrypted vault unlocked. {len(vault.records())} record(s) loaded from {self.vault_path}."
+        )
+        self._sync_status_messages()
+        if not appearance_changed:
+            self.render()
+
     def unlock_vault(self, passphrase: str) -> bool:
         if self.closed:
             return False
@@ -3361,26 +4764,7 @@ class App:
         except storage.VaultError as exc:
             self.vault_status_text.set(str(exc))
             return False
-        self.vault = vault
-        self.store = vault
-        self.dsm_entries_cache = vault.dsm_entries()
-        self.safety_plan = vault.safety_plan()
-        self.cultural_responses = {str(k): str(v) for k, v in vault.cultural_context().items()}
-        settings = vault.settings()
-        if settings.get("theme") in ("light", "dark", "high_contrast"):
-            self.theme_name = str(settings["theme"])
-            self.palette = get_palette(self.theme_name)
-        if settings.get("font_scale") in FONT_SCALES:
-            self.font_scale_name = str(settings["font_scale"])
-            self._setup_fonts()
-        if isinstance(settings.get("reduced_motion"), bool):
-            self.reduced_motion = settings["reduced_motion"]
-        self.vault_status_text.set(
-            f"Encrypted vault unlocked. {len(vault.records())} record(s) loaded from {self.vault_path}."
-        )
-        self._sync_status_messages()
-        if self.screen == "settings":
-            self.render()
+        self._apply_unlocked_vault(vault)
         return True
 
     def unlock_vault_from_entry(self) -> None:
@@ -3396,14 +4780,14 @@ class App:
             return
         if self.store.mode == "vault":
             self.store.lock()
+            self._clear_vault_caches()
             self.vault_status_text.set(
                 "Vault locked. No vault data is loaded in memory. The encrypted file stays on disk."
             )
         else:
             self.vault_status_text.set("No vault is active. The app is in Ephemeral Session Mode.")
         self._sync_status_messages()
-        if self.screen == "settings":
-            self.render()
+        self.render()
 
     def wipe_vault(self) -> None:
         if self.closed:
@@ -3416,15 +4800,13 @@ class App:
             return
         self.vault = None
         self.store = storage.EphemeralStore()
-        self.dsm_entries_cache = []
-        self.safety_plan = {}
-        self.cultural_responses = {}
+        self._clear_vault_caches()
         self.vault_status_text.set(
             "Vault wiped. The local encrypted file was deleted. The app is back in Ephemeral Session Mode."
         )
         self._sync_status_messages()
-        if self.screen == "settings":
-            self.render()
+        self.render()
+
 
 
 def create_app(root: tk.Misc | None = None) -> App:

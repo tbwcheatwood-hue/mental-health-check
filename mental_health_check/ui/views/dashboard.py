@@ -18,7 +18,7 @@ def recent_summary_text(app: Any) -> str:
         label = latest.get("instrument_id") or latest.get("kind") or "session"
         score = latest.get("score")
         if isinstance(score, int) and not isinstance(score, bool):
-            return f"Privacy mode: Encrypted vault. Latest saved session: {label.upper()} score {score}/{latest.get('max_score', 6)}. See Trends for changes."
+            return f"Privacy mode: Encrypted vault. Latest saved session: {label.upper()} score {score}/{latest.get('max_score') or 6}. See Trends for changes."
         return "Privacy mode: Encrypted vault. Saved history is available in Trends & History."
     records = app.all_records()
     if not records:
@@ -27,5 +27,5 @@ def recent_summary_text(app: Any) -> str:
     label = latest.get("instrument_id") or latest.get("kind") or "session"
     score = latest.get("score")
     if isinstance(score, int) and not isinstance(score, bool):
-        return f"Privacy mode: Ephemeral session. This window only: latest {label.upper()} score {score}/{latest.get('max_score', 6)}. Nothing is saved to disk."
+        return f"Privacy mode: Ephemeral session. This window only: latest {label.upper()} score {score}/{latest.get('max_score') or 6}. Nothing is saved to disk."
     return "Privacy mode: Ephemeral session. Recent checks stay in memory for this window only and are never written to disk."

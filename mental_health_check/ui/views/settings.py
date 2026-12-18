@@ -10,7 +10,12 @@ from ..theme import FONT_LABELS, FONT_SCALES, THEME_LABELS, THEME_NAMES
 
 def _lbl(app: Any, parent: tk.Misc, text: str, *, font: str = "body", fg: str | None = None, bg: str | None = None, **kwargs: Any) -> tk.Label:
     palette = app.palette
-    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg or palette.surface, anchor="w", justify="left", **kwargs)
+    if bg is None:
+        try:
+            bg = str(parent.cget("bg"))
+        except tk.TclError:
+            bg = palette.surface
+    return tk.Label(parent, text=text, font=app.fonts[font], fg=fg or palette.ink, bg=bg, anchor="w", justify="left", **kwargs)
 
 
 def _btn(app: Any, parent: tk.Misc, text: str, command: Any, key: str, kind: str = "secondary") -> tk.Button:
@@ -96,7 +101,9 @@ def render(app: Any, page: tk.Frame) -> None:
     card, inner = _card(app, page)
     _lbl(app, inner, "Privacy mode and local storage", font="h3").pack(fill="x")
     mode_text = app.privacy_mode_summary()
-    app.settings_mode_label = _lbl(app, inner, mode_text, font="body_bold", fg=palette.accent_dark).pack(fill="x", pady=(4, 6)) or None
+    mode_label = _lbl(app, inner, mode_text, font="body_bold", fg=palette.accent_dark)
+    mode_label.pack(fill="x", pady=(4, 6))
+    app.settings_mode_label = mode_label
     note = _lbl(
         app,
         inner,
@@ -135,8 +142,8 @@ def render(app: Any, page: tk.Frame) -> None:
     actions = tk.Frame(inner, bg=palette.surface)
     actions.pack(fill="x")
     _btn(app, actions, "Use Ephemeral mode", app.switch_to_ephemeral, key="mode_ephemeral").pack(side="left")
-    _btn(app, actions, "Create encrypted vault", app.create_vault_from_entry, key="vault_create", kind="primary").pack(side="left", padx=(6, 0))
-    _btn(app, actions, "Unlock vault", app.unlock_vault_from_entry, key="vault_unlock").pack(side="left", padx=(6, 0))
+    _btn(app, actions, "Create encrypted vault", app.create_vault_click, key="vault_create", kind="primary").pack(side="left", padx=(6, 0))
+    _btn(app, actions, "Unlock vault", app.unlock_vault_click, key="vault_unlock").pack(side="left", padx=(6, 0))
     _btn(app, actions, "Lock vault", app.lock_vault, key="vault_lock").pack(side="left", padx=(6, 0))
     _btn(app, actions, "Wipe vault", app.wipe_vault, key="vault_wipe").pack(side="left", padx=(6, 0))
     tk.Label(inner, textvariable=app.vault_status_text, font=app.fonts["small_bold"], fg=palette.accent_dark, bg=palette.surface, anchor="w", justify="left").pack(fill="x", pady=(8, 0))
@@ -170,8 +177,8 @@ def render(app: Any, page: tk.Frame) -> None:
         highlightbackground=palette.border,
         highlightcolor=palette.focus,
     ).pack(side="left", fill="x", expand=True)
-    _btn(app, pdf_row, "Save local PDF link", app.save_pdf_link_from_entry, key="pdf_link").pack(side="left", padx=(6, 0))
-    _btn(app, pdf_row, "Clear link", app.clear_pdf_link, key="pdf_clear").pack(side="left", padx=(6, 0))
+    _btn(app, pdf_row, "Save local PDF link", app.save_pdf_link_click, key="pdf_link").pack(side="left", padx=(6, 0))
+    _btn(app, pdf_row, "Clear link", app.clear_pdf_link_click, key="pdf_clear").pack(side="left", padx=(6, 0))
     tk.Label(inner, textvariable=app.pdf_status_text, font=app.fonts["small_bold"], fg=palette.accent_dark, bg=palette.surface, anchor="w", justify="left").pack(fill="x", pady=(8, 0))
 
     actions2 = tk.Frame(page, bg=palette.bg)

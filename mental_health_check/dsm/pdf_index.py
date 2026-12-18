@@ -55,18 +55,18 @@ def validate_pdf_path(path_text: str | os.PathLike[str]) -> Path:
     return resolved
 
 
-def extract_pdf_text_chunks(pdf_path: Path) -> tuple[str, ...]:
+def extract_pdf_text_chunks(pdf_path: Path | str) -> tuple[str, ...]:
     """Best-effort extraction of readable text chunks from FlateDecode streams.
 
     This is a tiny offline helper, not a full PDF parser. It works for many
-    text-based PDFs and returns an empty tuple when the PDF is scanned or uses
-    unsupported filters. Callers must not treat an empty result as proof that
-    a term is absent.
+    text-based PDFs and returns an empty tuple when the PDF is scanned, is
+    encrypted, is corrupted, or uses unsupported filters. Callers must not
+    treat an empty result as proof that a term is absent.
     """
 
     try:
-        data = pdf_path.read_bytes()
-    except OSError as exc:
+        data = Path(pdf_path).read_bytes()
+    except (OSError, TypeError, ValueError) as exc:
         raise PDFIndexError("That local PDF cannot be read.") from exc
     chunks: list[str] = []
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, re.DOTALL):
@@ -97,7 +97,9 @@ def extract_pdf_text_chunks(pdf_path: Path) -> tuple[str, ...]:
     return tuple(chunks)
 
 
-def find_terms_in_pdf(pdf_path: Path, terms: Iterable[str]) -> dict[str, bool]:
+def find_terms_in_pdf(
+    pdf_path: Path | str, terms: Iterable[str]
+) -> dict[str, bool]:
     """Report which plain-text terms occur in the extracted text."""
 
     wanted = [str(term).strip() for term in terms if str(term).strip()]
@@ -115,16 +117,26 @@ def load_pdf_index(path: Path | None = None) -> dict[str, Any]:
         return {"pdf_path": "", "pages": {}}
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
         return {"pdf_path": "", "pages": {}}
     if not isinstance(payload, dict):
         return {"pdf_path": "", "pages": {}}
     pages = payload.get("pages")
     if not isinstance(pages, dict):
         pages = {}
+    clean_pages: dict[str, int] = {}
+    for key, value in pages.items():
+        if (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and value >= 1
+            and str(key).strip()
+        ):
+            clean_pages[str(key)] = value
+    raw_path = payload.get("pdf_path")
     return {
-        "pdf_path": str(payload.get("pdf_path") or ""),
-        "pages": {str(key): int(value) for key, value in pages.items() if isinstance(value, int)},
+        "pdf_path": raw_path.strip() if isinstance(raw_path, str) else "",
+        "pages": clean_pages,
     }
 
 
@@ -139,23 +151,53 @@ def save_pdf_index(
     target = path
     if target is None:
         target = data_directory() / INDEX_FILENAME
-    target.parent.mkdir(parents=True, exist_ok=True)
     clean_pages: dict[str, int] = {}
     for key, value in (pages or {}).items():
+        page_key = str(key).strip()
+        if not page_key:
+            raise PDFIndexError("Page reference keys must not be empty.")
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise PDFIndexError("Page numbers must be whole numbers of 1 or more.")
-        clean_pages[str(key)] = value
-    payload = {"pdf_path": str(pdf_path or "").strip(), "pages": clean_pages}
-    temp = target.with_name(target.name + ".tmp")
+        clean_pages[page_key] = value
+    pdf_text = str(pdf_path or "").strip()
+    if pdf_text and not pdf_text.lower().endswith(".pdf"):
+        raise PDFIndexError("The linked local file must use the .pdf extension.")
+    payload = {"pdf_path": pdf_text, "pages": clean_pages}
+    temp_name: str | None = None
     try:
-        temp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(temp, target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        candidates = (
+            target.with_name(target.name + ".tmp"),
+            target.with_name(f"{target.name}.{os.getpid()}.tmp"),
+        )
+        fd: int | None = None
+        for candidate in candidates:
+            try:
+                fd = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                )
+                temp_name = str(candidate)
+                break
+            except FileExistsError:
+                continue
+        if fd is None or temp_name is None:
+            raise OSError("Could not create a temporary index file.")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2, sort_keys=True))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, target)
+        temp_name = None
     except OSError as exc:
-        try:
-            temp.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise PDFIndexError("The local PDF index could not be saved.") from exc
+    finally:
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
     return target
 
 
