@@ -356,10 +356,20 @@ class TactileButton(tk.Frame):
         self._pressed = True
         self._hover = False
         self.redraw()
-        self.after_idle(lambda: self._release_visual())
-        if self._command is None:
-            return None
-        return self._command()
+        reduced = bool(getattr(self.app, "reduced_motion", False))
+        result: Any = None
+        try:
+            if self._command is not None:
+                result = self._command()
+        finally:
+            if reduced:
+                self._release_visual()
+            else:
+                try:
+                    self.after_idle(self._release_visual)
+                except tk.TclError:
+                    self._pressed = False
+        return result
 
     def _release_visual(self) -> None:
         self._pressed = False
@@ -715,7 +725,7 @@ def make_option_tile(
 
     def resize(event: tk.Event) -> None:
         try:
-            wrap = max(160, int(event.width) - 110)
+            wrap = max(80, int(event.width) - 110)
             text_label.configure(wraplength=wrap)
         except (tk.TclError, TypeError, ValueError):
             pass
@@ -1055,8 +1065,14 @@ def make_progress_rail(parent: tk.Misc, app: Any, total: int, current: int) -> t
             if width <= 1:
                 width = 300
             canvas.delete("all")
-            gap = 4
-            seg_w = max(4.0, (width - gap * (total - 1)) / total)
+            # Shrink the gaps on narrow rails so every segment stays inside
+            # the canvas instead of overflowing past the right edge.
+            gap = 4.0
+            if total > 1 and (width - gap * (total - 1)) / total < 4.0:
+                gap = max(0.5, (width - total * 4.0) / (total - 1))
+                if gap <= 0.5:
+                    gap = 0.5
+            seg_w = max(1.0, (width - gap * (total - 1)) / total)
             for index in range(total):
                 x1 = index * (seg_w + gap)
                 x2 = x1 + seg_w
