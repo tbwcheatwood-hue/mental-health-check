@@ -45,10 +45,10 @@ _PHQ4 = make_instrument(
         "the following problems?"
     ),
     items=[
-        "Little interest or pleasure in doing things",
-        "Feeling down, depressed, or hopeless",
         "Feeling nervous, anxious, or on edge",
         "Not being able to stop or control worrying",
+        "Little interest or pleasure in doing things",
+        "Feeling down, depressed, or hopeless",
     ],
     options=FREQ_0_3,
     threshold=3,
@@ -79,14 +79,16 @@ _PHQ4 = make_instrument(
         reuse_terms=_PHQ_REUSE,
         reuse_terms_source="Official PHQ screener forms and Pfizer permissions notice.",
         scoring_note=(
-            "Each item is scored 0-3. The four items sum to 0-12; the two "
-            "mood items also form the PHQ-2 and the two worry items form the "
-            "GAD-2. A follow-up discussion is suggested at 3 or higher. This "
-            "is not a diagnosis."
+            "Each item is scored 0-3. The four items sum to 0-12; items 1-2 "
+            "form the GAD-2 anxiety subscale and items 3-4 form the PHQ-2 "
+            "depression subscale, matching the published PHQ-4 item order. A "
+            "follow-up discussion is suggested at 3 or higher. This is not a "
+            "diagnosis."
         ),
         wording_note=(
-            "Items are the PHQ-2 and GAD-2 items as published on the official "
-            "PHQ screener forms; the fourth response uses 'More than half the days'."
+            "Items follow the published PHQ-4 order: GAD-2 anxiety items 1-2 "
+            "first, then PHQ-2 depression items 3-4, with the official PHQ "
+            "response labels using 'More than half the days'."
         ),
         license_status="Public domain / free to use with attribution (Pfizer PHQ family)",
         recall_period="Past 2 weeks",
@@ -97,14 +99,14 @@ _PHQ4 = make_instrument(
         kind="sum",
         subscales=(
             SubscaleSpec(
-                id="depression",
-                name="Depression (PHQ-2)",
+                id="anxiety",
+                name="Anxiety (GAD-2)",
                 item_numbers=(1, 2),
                 threshold=3,
             ),
             SubscaleSpec(
-                id="anxiety",
-                name="Anxiety (GAD-2)",
+                id="depression",
+                name="Depression (PHQ-2)",
                 item_numbers=(3, 4),
                 threshold=3,
             ),
@@ -112,10 +114,10 @@ _PHQ4 = make_instrument(
     ),
     escalations=(
         EscalationLink(
-            "phq9", "Continue to PHQ-9 →", prefill=((1, 1), (2, 2)), domain="depression"
+            "phq9", "Continue to PHQ-9 →", prefill=((3, 1), (4, 2)), domain="depression"
         ),
         EscalationLink(
-            "gad7", "Continue to GAD-7 →", prefill=((3, 1), (4, 2)), domain="anxiety"
+            "gad7", "Continue to GAD-7 →", prefill=((1, 1), (2, 2)), domain="anxiety"
         ),
     ),
 )

@@ -237,9 +237,12 @@ class SubscaleAndDomainTests(unittest.TestCase):
         self.assertEqual(len(result.subscale_scores), 3)
         self.assertEqual(result.subscale("intrusion").raw_score, 4)
         self.assertAlmostEqual(result.subscale("intrusion").score, 0.5)
-        self.assertEqual(result.subscale("avoidance").score, 0.375)
-        self.assertEqual(result.subscale("hyperarousal").score, 1 / 3)
+        # Standard IES-R subscales: item 4 is hyperarousal, item 22 is avoidance.
+        self.assertEqual(result.subscale("avoidance").score, 0.0)
+        self.assertEqual(result.subscale("hyperarousal").score, 5 / 6)
         self.assertEqual(result.subscale("intrusion").max_score, 4)
+        self.assertIn(22, ies.scoring.subscales[1].item_numbers)
+        self.assertIn(4, ies.scoring.subscales[2].item_numbers)
 
         oci = get_instrument("oci_r")
         oci_answers = with_answer(first_answers(oci), {1: 4, 2: 4, 3: 4})
@@ -318,11 +321,25 @@ class BranchingAndCompoundTests(unittest.TestCase):
         skipped = score_answers("phq_pd", {1: 0})
         self.assertEqual(skipped.score, 0)
         self.assertFalse(skipped.at_or_above_threshold)
-        self.assertEqual(len(skipped.skipped_items), 11)
-        answers = {1: 1, **{n: 1 for n in range(2, 6)}, **{n: 0 for n in range(6, 13)}}
+        self.assertEqual(skipped.skipped_items, tuple(range(2, 16)))
+        instrument = get_instrument("phq_pd")
+        self.assertEqual(len(instrument.questions), 15)
+        # Items 2-4 are gate questions and items 5-15 are the 11 symptoms.
+        all_four_gates = {1: 1, 2: 1, 3: 1, 4: 1}
+        answers = {**all_four_gates, **{n: 1 for n in range(5, 9)}, **{n: 0 for n in range(9, 16)}}
         result = score_answers("phq_pd", answers)
         self.assertEqual(result.score, 4)
         self.assertTrue(result.at_or_above_threshold)
+        # Four symptoms alone are not enough when a gate question is No.
+        failed_gate = with_answer(answers, {3: 0})
+        self.assertEqual(score_answers("phq_pd", failed_gate).score, 4)
+        self.assertFalse(score_answers("phq_pd", failed_gate).at_or_above_threshold)
+        # All four gates with only three symptoms is below threshold.
+        three = with_answer(answers, {9: 0, 8: 0})
+        self.assertEqual(score_answers("phq_pd", three).score, 3)
+        self.assertFalse(score_answers("phq_pd", three).at_or_above_threshold)
+        with self.assertRaises(IncompleteScreenError):
+            score_answers("phq_pd", {1: 1, 2: 1, 3: 1, 4: 1})
 
     def test_pqb_distress_followup_branch(self) -> None:
         instrument = get_instrument("pq_b")
@@ -363,7 +380,10 @@ class BranchingAndCompoundTests(unittest.TestCase):
         self.assertEqual(low.severity_label, "Low")
         self.assertIn(1, low.crisis_triggers)
 
-        moderate = score_answers("cssrs", with_answer(base, {1: 1, 2: 0, 3: 1}))
+        passive_only = score_answers("cssrs", with_answer(base, {1: 1, 2: 0}))
+        self.assertEqual(passive_only.severity_label, "Low")
+        self.assertEqual(passive_only.skipped_items, (3, 4, 5))
+        moderate = score_answers("cssrs", with_answer(base, {1: 1, 2: 1, 3: 1}))
         self.assertEqual(moderate.severity_label, "Moderate")
         high = score_answers("cssrs", with_answer(base, {1: 0, 2: 1, 6: 1}))
         self.assertEqual(high.severity_label, "High")
@@ -559,6 +579,78 @@ class GenericBoundaryTests(unittest.TestCase):
         self.assertEqual(result_at.score, 30)
         self.assertTrue(result_at.at_or_above_threshold)
 
+    def test_published_item_scales_for_substance_and_somatic_screens(self) -> None:
+        audit_c = get_instrument("audit_c")
+        audit = get_instrument("audit")
+        expected_audit_q2 = ["1 or 2", "3 or 4", "5 or 6", "7 to 9", "10 or more"]
+        for instrument in (audit_c, audit):
+            with self.subTest(instrument=instrument.id):
+                self.assertEqual(
+                    [o.label for o in instrument.question_options(instrument.questions[1])],
+                    expected_audit_q2,
+                )
+
+        taps = get_instrument("taps1")
+        self.assertEqual(
+            [o.label for o in taps.options],
+            ["Never", "Less than monthly", "Monthly", "Weekly", "Daily or almost daily"],
+        )
+        self.assertEqual(
+            [o.effective_score for o in taps.options],
+            [0, 1, 1, 1, 1],
+        )
+        zero = score_answers("taps1", {n: 0 for n in range(1, 5)})
+        self.assertFalse(zero.at_or_above_threshold)
+        use = score_answers("taps1", {1: 1, 2: 0, 3: 0, 4: 0})
+        self.assertEqual(use.score, 1)
+        self.assertTrue(use.at_or_above_threshold)
+        self.assertEqual(score_answers("taps1", max_answers(taps)).score, 4)
+
+        cudit = get_instrument("cudit_r")
+        self.assertEqual(
+            [q.text for q in cudit.questions][2],
+            "How often during the past 6 months did you find that you were not able to stop using cannabis once you had started?",
+        )
+        self.assertEqual(
+            [o.label for o in cudit.question_options(cudit.questions[1])],
+            ["Less than 1", "1 or 2", "3 or 4", "5 or 6", "7 or more"],
+        )
+        q8_options = cudit.question_options(cudit.questions[7])
+        self.assertEqual([(o.value, o.effective_score) for o in q8_options], [(0, 0), (2, 2), (4, 4)])
+        self.assertEqual(q8_options[1].label, "Yes, but not in the past 6 months")
+        q8_yes = {8: 2, **{n: 0 for n in range(1, 8)}}
+        self.assertEqual(score_answers("cudit_r", q8_yes).score, 2)
+        q8_recent = {8: 4, **{n: 0 for n in range(1, 8)}}
+        self.assertEqual(score_answers("cudit_r", q8_recent).score, 4)
+        # A total of 8 on item 8 alone is impossible; 4 + 4 across items reaches threshold.
+        at = {8: 4, 1: 4, **{n: 0 for n in range(2, 8)}}
+        self.assertEqual(score_answers("cudit_r", at).score, 8)
+        self.assertTrue(score_answers("cudit_r", at).at_or_above_threshold)
+
+        bbgs = get_instrument("bbgs")
+        self.assertIn("restless, irritable or anxious", bbgs.questions[0].text)
+        self.assertIn("family or friends from knowing", bbgs.questions[1].text)
+        self.assertIn("financial trouble", bbgs.questions[2].text)
+
+        phq15 = get_instrument("phq15")
+        item4 = phq15.question_options(phq15.questions[3])
+        self.assertEqual(item4[-1].label, "Does not apply")
+        self.assertEqual(item4[-1].effective_score, 0)
+        base15 = first_answers(phq15)
+        self.assertEqual(score_answers("phq15", with_answer(base15, {4: 3})).score, 0)
+
+    def test_dsm_level1_severity_label_follows_domain_flags(self) -> None:
+        instrument = get_instrument("dsm_level1")
+        base = first_answers(instrument)
+        mild_only = with_answer(base, {1: 1})
+        result = score_answers("dsm_level1", mild_only)
+        self.assertEqual(result.score, 1)
+        self.assertFalse(result.at_or_above_threshold)
+        self.assertEqual(result.severity_label, "No domain flag")
+        elevated = score_answers("dsm_level1", with_answer(base, {1: 2}))
+        self.assertTrue(elevated.at_or_above_threshold)
+        self.assertEqual(elevated.severity_label, "At or above follow-up threshold")
+
     def test_definition_validation_rejects_malformed_catalog_entries(self) -> None:
         from dataclasses import replace
         from mental_health_check.scales import validate_instrument_definition
@@ -625,12 +717,28 @@ class DemographicEscalationAndCrisisTests(unittest.TestCase):
             session.start("phq9", prefill={1: 9})
 
     def test_phq4_subscales_and_escalations(self) -> None:
-        result = score_answers("phq4", {1: 2, 2: 1, 3: 0, 4: 0})
-        self.assertEqual(result.score, 3)
-        self.assertTrue(result.at_or_above_threshold)
-        self.assertEqual(result.subscale("depression").score, 3)
-        self.assertEqual(result.subscale("anxiety").score, 0)
-        self.assertEqual({link.target_id for link in result.escalations}, {"phq9"})
+        # Published PHQ-4 order: GAD-2 anxiety items 1-2, then PHQ-2 items 3-4.
+        instrument = get_instrument("phq4")
+        self.assertEqual(
+            [q.text for q in instrument.questions],
+            [
+                "Feeling nervous, anxious, or on edge",
+                "Not being able to stop or control worrying",
+                "Little interest or pleasure in doing things",
+                "Feeling down, depressed, or hopeless",
+            ],
+        )
+        anxiety = score_answers("phq4", {1: 2, 2: 1, 3: 0, 4: 0})
+        self.assertEqual(anxiety.score, 3)
+        self.assertTrue(anxiety.at_or_above_threshold)
+        self.assertEqual(anxiety.subscale("anxiety").score, 3)
+        self.assertEqual(anxiety.subscale("depression").score, 0)
+        self.assertEqual({link.target_id for link in anxiety.escalations}, {"gad7"})
+        self.assertEqual(anxiety.escalations[0].prefill, ((1, 1), (2, 2)))
+        depression = score_answers("phq4", {1: 0, 2: 0, 3: 2, 4: 1})
+        self.assertEqual(depression.subscale("depression").score, 3)
+        self.assertEqual({link.target_id for link in depression.escalations}, {"phq9"})
+        self.assertEqual(depression.escalations[0].prefill, ((3, 1), (4, 2)))
         total_only = score_answers("phq4", {1: 2, 2: 2, 3: 0, 4: 0})
         self.assertTrue(total_only.at_or_above_threshold)
         self.assertEqual(total_only.score, 4)
