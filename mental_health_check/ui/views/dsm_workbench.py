@@ -298,15 +298,23 @@ def render(app: Any, page: tk.Frame) -> None:
     tree_canvas.bind("<Configure>", sync_tree_scroll)
 
     def wheel(event: tk.Event) -> str:
-        delta = -1 if int(getattr(event, "delta", 0) or 0) > 0 else 1
+        number = getattr(event, "num", None)
+        if number == 4:
+            delta = -1
+        elif number == 5:
+            delta = 1
+        else:
+            delta = -1 if int(getattr(event, "delta", 0) or 0) > 0 else 1
         try:
             tree_canvas.yview_scroll(delta * 3, "units")
         except tk.TclError:
             pass
         return "break"
 
-    tree_canvas.bind("<Enter>", lambda _e: tree_canvas.bind_all("<MouseWheel>", wheel))
-    tree_canvas.bind("<Leave>", lambda _e: tree_canvas.unbind_all("<MouseWheel>"))
+    # Bind on the tree canvas itself; a global bind_all here swallowed the main
+    # page scroll and outlived the view when the pointer was still inside it.
+    for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        tree_canvas.bind(sequence, wheel)
 
     def row_hover(widgets: list[tk.Widget], base: str, hover: str) -> None:
         def enter(_event: Any) -> None:

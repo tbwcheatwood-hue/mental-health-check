@@ -695,10 +695,23 @@ def make_option_tile(
     radio.bind("<FocusOut>", focus_out, add="+")
     radio.bind("<Return>", select, add="+")
     radio.bind("<space>", select, add="+")
+    trace_id: list[str | None] = [None]
     try:
-        variable.trace_add("write", refresh)
+        trace_id[0] = variable.trace_add("write", refresh)
     except (AttributeError, tk.TclError):
-        pass
+        trace_id[0] = None
+
+    def cleanup_trace(event: tk.Event) -> None:
+        if event.widget is not tile:
+            return
+        if trace_id[0] is not None:
+            try:
+                variable.trace_remove("write", trace_id[0])
+            except (tk.TclError, ValueError):
+                pass
+            trace_id[0] = None
+
+    tile.bind("<Destroy>", cleanup_trace, add="+")
 
     def resize(event: tk.Event) -> None:
         try:
@@ -767,11 +780,26 @@ class SteppedScale(tk.Scale):
         self.bind("<FocusIn>", self._on_focus, add="+")
         self.bind("<FocusOut>", self._on_blur, add="+")
         self.bind("<Configure>", lambda _e=None: self.redraw(), add="+")
+        self._tracked_variable = variable
+        self._var_trace_id: str | None = None
         try:
-            variable.trace_add("write", lambda *_a: self.redraw())
+            self._var_trace_id = variable.trace_add("write", lambda *_a: self.redraw())
         except (AttributeError, tk.TclError):
             pass
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self.redraw()
+
+    def _on_destroy(self, event: tk.Event) -> None:
+        if event.widget is not self:
+            return
+        trace_id = getattr(self, "_var_trace_id", None)
+        if trace_id is None:
+            return
+        try:
+            self._tracked_variable.trace_remove("write", trace_id)
+        except (tk.TclError, ValueError, AttributeError):
+            pass
+        self._var_trace_id = None
 
     def _on_scale(self, value: str) -> None:
         self.redraw()
@@ -969,10 +997,23 @@ def make_segmented_control(
         buttons.append((radio, value))
         if key_prefix:
             radio.configure(text=label)
+    trace_id: list[str | None] = [None]
     try:
-        variable.trace_add("write", refresh)
+        trace_id[0] = variable.trace_add("write", refresh)
     except (AttributeError, tk.TclError):
-        pass
+        trace_id[0] = None
+
+    def cleanup_trace(event: tk.Event) -> None:
+        if event.widget is not track:
+            return
+        if trace_id[0] is not None:
+            try:
+                variable.trace_remove("write", trace_id[0])
+            except (tk.TclError, ValueError):
+                pass
+            trace_id[0] = None
+
+    track.bind("<Destroy>", cleanup_trace, add="+")
     refresh()
     return track
 
@@ -1128,9 +1169,11 @@ def clear_toasts(app: Any) -> None:
             except (tk.TclError, AttributeError):
                 pass
         widgets.clear()
-    afters = getattr(app, "_toast_after", None)
     root = getattr(app, "root", None)
-    if isinstance(afters, list):
+    for attr in ("_toast_after_ids", "_toast_after"):
+        afters = getattr(app, attr, None)
+        if not isinstance(afters, list):
+            continue
         for after_id in list(afters):
             try:
                 if root is not None:
@@ -1171,11 +1214,13 @@ def show_toast(
             app.toast_widgets = widgets
         except AttributeError:
             pass
-    afters = getattr(app, "_toast_after", None)
+    afters = getattr(app, "_toast_after_ids", None)
+    if not isinstance(afters, list):
+        afters = getattr(app, "_toast_after", None)
     if not isinstance(afters, list):
         afters = []
         try:
-            app._toast_after = afters
+            app._toast_after_ids = afters
         except AttributeError:
             pass
     toast = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=border, bd=0, padx=12, pady=9)
@@ -1198,8 +1243,15 @@ def show_toast(
     except tk.TclError:
         pass
     widgets.append(toast)
+    after_holder: dict[str, str | None] = {"id": None}
 
     def dismiss() -> None:
+        after_id = after_holder["id"]
+        if after_id is not None and after_id in afters:
+            try:
+                afters.remove(after_id)
+            except ValueError:
+                pass
         try:
             if toast.winfo_exists():
                 toast.destroy()
@@ -1222,8 +1274,9 @@ def show_toast(
     if root is not None:
         try:
             after_id = root.after(delay, dismiss)
+            after_holder["id"] = after_id
             afters.append(after_id)
-        except tk.TCLException:  # pragma: no cover - defensive Tk fallback
+        except (tk.TCLException, ValueError):  # pragma: no cover - defensive Tk fallback
             pass
     return toast
 

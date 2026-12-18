@@ -769,6 +769,57 @@ class VisualOverhaulFlowTests(unittest.TestCase):
         self.app._close_palette_window()
         self.root.update()
 
+    def test_view_theme_switching_does_not_leak_traces_or_callbacks(self) -> None:
+        from mental_health_check.ui.widgets import controls
+
+        app = self.app
+        app.navigate("screeners")
+        self.root.update()
+        app.screener_query = "sleep"
+        app.navigate("workbench")
+        self.root.update()
+        app.navigate("settings")
+        self.root.update()
+        for theme_name in ("light", "high_contrast", "dark"):
+            app.apply_theme(theme_name)
+            self.root.update()
+
+        traces = self.root.tk.call(
+            "trace", "info", "variable", app.screener_search_var._name
+        )
+        self.assertEqual(len(traces) if traces else 0, 1)
+
+        app.open_command_palette()
+        self.root.update()
+        self.assertIsNotNone(app.palette_window)
+        app._close_palette_window()
+        self.root.update()
+        self.assertIsNone(app.palette_window)
+        toplevels = [
+            child
+            for child in self.root.winfo_children()
+            if isinstance(child, tk.Toplevel)
+        ]
+        self.assertEqual(toplevels, [])
+
+        controls.show_toast(app, "leak check", duration_ms=5000)
+        self.root.update()
+        app.clear_toasts()
+        self.assertEqual(app._toast_after_ids, [])
+        self.assertEqual(app.toast_widgets, [])
+
+        variable = tk.IntVar(master=self.root, value=0)
+        slider = controls.make_stepped_slider(self.root, app, variable)
+        self.root.update_idletasks()
+        self.assertTrue(
+            self.root.tk.call("trace", "info", "variable", variable._name)
+        )
+        slider.destroy()
+        self.root.update()
+        self.assertFalse(
+            self.root.tk.call("trace", "info", "variable", variable._name)
+        )
+
     def test_copyable_icd10_code_writes_clipboard_and_shows_feedback(self) -> None:
         app = self.app
         app.navigate("workbench")

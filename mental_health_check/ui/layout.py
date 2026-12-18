@@ -621,7 +621,16 @@ def open_command_palette(app: Any) -> None:
         listbox.activate(index)
         listbox.see(index)
 
+    trace_id: list[str | None] = [None]
+
     def cleanup(*_args: Any) -> None:
+        nonlocal trace_id
+        if trace_id[0] is not None:
+            try:
+                query_var.trace_remove("write", trace_id[0])
+            except (tk.TclError, ValueError):
+                pass
+            trace_id[0] = None
         backdrop_widget = getattr(app, "_palette_backdrop", None)
         if backdrop_widget is not None:
             try:
@@ -636,7 +645,10 @@ def open_command_palette(app: Any) -> None:
             app.palette_entry = None
             app.palette_listbox = None
 
-    query_var.trace_add("write", refresh)
+    try:
+        trace_id[0] = query_var.trace_add("write", refresh)
+    except (AttributeError, tk.TclError):
+        trace_id[0] = None
     listbox.configure(takefocus=True)
     listbox.bind("<Double-Button-1>", activate)
     listbox.bind("<Return>", on_return)

@@ -335,6 +335,12 @@ class App:
         self._copy_preview_open = False
         self._pending_focus: str | None = "start_phq2"
         self._wheel_bound = False
+        self._wheel_bindings: list[tuple[str, str]] = []
+        self._focus_after_id: str | None = None
+        self._screener_refresh_after_id: str | None = None
+        self._atmosphere_key: tuple[int, int, str, bool] | None = None
+        self._syncing_screener_var = False
+        self._screener_keyboard_input = False
 
         # ---------------------------------------------------- upgraded state
         self.palette = get_palette("dark")
@@ -421,7 +427,13 @@ class App:
         self.prefilled_questions: set[int] = set()
         self.screener_category = "Quick Triage"
         self.screener_query = ""
-        self.screener_search_var: tk.StringVar | None = None
+        self.screener_search_var = tk.StringVar(master=self.root, value="")
+        try:
+            self._screener_trace_id: str | None = self.screener_search_var.trace_add(
+                "write", self._on_screener_search_changed
+            )
+        except (AttributeError, tk.TclError):
+            self._screener_trace_id = None
         self.focus_mode = False
         self.focus_index = 0
         self.export_status_text = tk.StringVar(master=self.root, value="")
@@ -920,6 +932,10 @@ class App:
     def _draw_canvas_atmosphere(self, width: int, height: int) -> None:
         """Draw a barely visible dot grid in the canvas gutters."""
 
+        key = (int(width), int(height), self.palette.name, bool(self.reduced_motion))
+        if self._atmosphere_key == key:
+            return
+        self._atmosphere_key = key
         try:
             self.canvas.delete("atmosphere")
             if self.reduced_motion:
@@ -954,19 +970,27 @@ class App:
             self.scrollbar.grid_remove()
         self._scrollbar_visible = show
 
-    def _bind_mousewheel(self, _event: tk.Event) -> None:
+    def _bind_mousewheel(self, _event: tk.Event | None = None) -> None:
         if self._wheel_bound:
             return
-        self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
-        self.root.bind_all("<Button-4>", self._on_mousewheel, add="+")
-        self.root.bind_all("<Button-5>", self._on_mousewheel, add="+")
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            try:
+                func_id = self.root.bind(sequence, self._on_mousewheel, add="+")
+            except tk.TclError:
+                continue
+            if func_id:
+                self._wheel_bindings.append((sequence, func_id))
         self._wheel_bound = True
 
     def _unbind_mousewheel(self, _event: tk.Event | None = None) -> None:
         if not self._wheel_bound:
             return
-        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.root.unbind_all(sequence)
+        for sequence, func_id in list(self._wheel_bindings):
+            try:
+                self.root.unbind(sequence, func_id)
+            except tk.TclError:
+                pass
+        self._wheel_bindings.clear()
         self._wheel_bound = False
 
     def _on_mousewheel(self, event: tk.Event) -> None:
@@ -1034,7 +1058,6 @@ class App:
         self.option_buttons = {}
         self.question_focus_widgets = {}
         self.first_question_focus_widget = None
-        self.screener_search_var = None
         self.screener_search_entry = None
         self.question_hint_text.set("")
         self.source_lines = ()
@@ -1217,13 +1240,92 @@ class App:
         except tk.TclError:
             pass
 
+    def _on_screener_search_changed(self, *_args: Any) -> None:
+        if self.closed or self._syncing_screener_var:
+            return
+        try:
+            query = self.screener_search_var.get()
+        except (tk.TclError, AttributeError):
+            return
+        self.screener_query = query
+        self.screener_category = self.screener_category or "All"
+        if self.screen != "screeners":
+            return
+        self._pending_focus = "screener_search"
+        delay_ms = 160 if self._screener_keyboard_input else 0
+        self._screener_keyboard_input = False
+        self._schedule_screener_refresh(delay_ms)
+
+    def note_screener_keypress(self, _event: tk.Event | None = None) -> None:
+        """Mark the next search-variable change as live keyboard typing."""
+
+        self._screener_keyboard_input = True
+
+    def _schedule_screener_refresh(self, delay_ms: int = 0) -> None:
+        if self.closed:
+            return
+        if self._screener_refresh_after_id is not None:
+            try:
+                self.root.after_cancel(self._screener_refresh_after_id)
+            except tk.TclError:
+                pass
+            self._screener_refresh_after_id = None
+        try:
+            if delay_ms > 0:
+                self._screener_refresh_after_id = self.root.after(
+                    int(delay_ms), self._flush_screener_refresh
+                )
+            else:
+                self._screener_refresh_after_id = self.root.after_idle(
+                    self._flush_screener_refresh
+                )
+        except tk.TclError:
+            self._screener_refresh_after_id = None
+
+    def _flush_screener_refresh(self) -> None:
+        self._screener_refresh_after_id = None
+        if self.closed or self.screen != "screeners":
+            return
+        self.render()
+
+    def _cancel_scheduled_ui(self) -> None:
+        for attr in ("_focus_after_id", "_screener_refresh_after_id"):
+            after_id = getattr(self, attr, None)
+            if after_id is None:
+                continue
+            try:
+                self.root.after_cancel(after_id)
+            except tk.TclError:
+                pass
+            setattr(self, attr, None)
+
+    def _sync_screener_var(self, query: str | None = None) -> None:
+        if query is not None:
+            self.screener_query = query
+        try:
+            if self.screener_search_var is not None and self.screener_search_var.get() != self.screener_query:
+                self._syncing_screener_var = True
+                try:
+                    self.screener_search_var.set(self.screener_query)
+                finally:
+                    self._syncing_screener_var = False
+        except (tk.TclError, AttributeError):
+            self._syncing_screener_var = False
+
     def _schedule_pending_focus(self) -> None:
         key = self._pending_focus
         self._pending_focus = None
         if key is None:
             return
+        if self._focus_after_id is not None:
+            try:
+                self.root.after_cancel(self._focus_after_id)
+            except tk.TclError:
+                pass
+            self._focus_after_id = None
 
         def move_focus() -> None:
+            self._focus_after_id = None
             if self.closed:
                 return
             target: tk.Misc | None = None
@@ -1258,9 +1360,9 @@ class App:
                 pass
 
         try:
-            self.root.after_idle(move_focus)
+            self._focus_after_id = self.root.after_idle(move_focus)
         except tk.TclError:
-            pass
+            self._focus_after_id = None
 
     def _render_home(self) -> None:
         page = self._make_page()
@@ -2384,7 +2486,7 @@ class App:
         self.safety_plan_entries.clear()
         self.session_notes = ""
         self.med_note = ""
-        self.screener_query = ""
+        self._sync_screener_var("")
         self.screener_category = "Quick Triage"
         self.prefilled_questions = set()
         self.dsm_work.clear()
@@ -2635,6 +2737,14 @@ class App:
         self._show_source = False
         self._state_generation += 1
         self.clear_toasts()
+        self._cancel_scheduled_ui()
+        trace_id = getattr(self, "_screener_trace_id", None)
+        if trace_id and getattr(self, "screener_search_var", None) is not None:
+            try:
+                self.screener_search_var.trace_remove("write", trace_id)
+            except (tk.TclError, ValueError):
+                pass
+            self._screener_trace_id = None
         self._close_palette_window()
         if self._bg_after_id is not None:
             try:
@@ -3009,7 +3119,7 @@ class App:
             self.store.clear()
         elif hasattr(self, "lock"):
             self.store.lock()
-        self.screener_query = ""
+        self._sync_screener_var("")
         self.screener_category = "Quick Triage"
         self.prefilled_questions = set()
         try:
@@ -4786,6 +4896,9 @@ class App:
 
         if self.closed:
             return
+        self._cancel_scheduled_ui()
+        self.clear_toasts()
+        self._atmosphere_key = None
         self._close_palette_window()
         try:
             self._unbind_mousewheel()
@@ -4884,6 +4997,7 @@ class App:
 
     def set_reduced_motion(self, value: bool) -> None:
         self.reduced_motion = bool(value)
+        self._atmosphere_key = None
         self._save_session_preferences()
         try:
             if self.screen == "settings":
@@ -4938,8 +5052,15 @@ class App:
         ).pack(side="left")
         self.toast_widgets.append(pill)
         delay = 120 if self.reduced_motion else max(400, int(duration_ms))
+        after_id: str | None = None
+
+        def dismiss(target: tk.Frame = pill) -> None:
+            if after_id in self._toast_after_ids:
+                self._toast_after_ids.remove(after_id)
+            self._dismiss_toast(target)
+
         try:
-            after_id = self.root.after(delay, lambda p=pill: self._dismiss_toast(p))
+            after_id = self.root.after(delay, dismiss)
             self._toast_after_ids.append(after_id)
         except tk.TclError:
             pass

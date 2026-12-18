@@ -290,8 +290,12 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
     )
 
     # --------------------------------------------------------------- search
-    search_var = tk.StringVar(master=app.root, value=getattr(app, "screener_query", ""))
-    app.screener_search_var = search_var
+    search_var = getattr(app, "screener_search_var", None)
+    if search_var is None:
+        search_var = tk.StringVar(master=app.root, value=getattr(app, "screener_query", ""))
+        app.screener_search_var = search_var
+    if hasattr(app, "_sync_screener_var"):
+        app._sync_screener_var()
     search_shell = tk.Frame(
         page,
         bg=palette.surface,
@@ -322,6 +326,9 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
     )
     search_entry.pack(side="left", fill="x", expand=True)
     app.screener_search_entry = search_entry
+    note_keypress = getattr(app, "note_screener_keypress", None)
+    if callable(note_keypress):
+        search_entry.bind("<KeyPress>", note_keypress, add="+")
     _label(
         app,
         search_row,
@@ -331,14 +338,8 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
         bg=palette.surface,
     ).pack(side="left", padx=(8, 0))
 
-    def on_search(*_args: Any) -> None:
-        app.screener_query = search_var.get()
-        app.screener_category = app.screener_category or "All"
-        app.screen = "screeners"
-        app._pending_focus = "screener_search"
-        app.render()
-
-    search_var.trace_add("write", on_search)
+    # The variable owns one long-lived trace in the app; this view only renders
+    # its current value, so repeated renders cannot stack duplicate callbacks.
 
     # ----------------------------------------------------------- categories
     pills = tk.Frame(page, bg=canvas_bg)
@@ -463,8 +464,15 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
         except (TypeError, ValueError, tk.TclError):
             actual = 1
         if actual <= 1:
-            cols = 1
-        elif actual >= 1060:
+            # Before the grid is mapped, estimate from the page canvas so cards
+            # do not briefly stack in one tall column and then reflow.
+            try:
+                page_width = int(app.canvas.winfo_width()) - 80
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                page_width = 0
+            actual = page_width if page_width > 1 else 880
+        if actual >= 1060:
+
             cols = 3
         elif actual >= 680:
             cols = 2
@@ -495,7 +503,6 @@ def render_screeners(app: Any, page: tk.Frame) -> None:
 
     grid.bind("<Configure>", _on_grid_configure, add="+")
     _reflow()
-    grid.after_idle(lambda: None)
 
     _button(app, page, "Back to overview", app.show_home, kind="ghost", key="back_to_home").pack(
         anchor="w", pady=(10, 0)
